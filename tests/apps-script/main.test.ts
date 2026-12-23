@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { handleRequest, type HandlerDeps } from '../../apps-script/src/handler';
-import { answerPost, runTimer, type PostLock, type TimerDeps } from '../../apps-script/src/main';
+import { answerPost, runTimer, timedRun, type ScriptLock, type TimerDeps } from '../../apps-script/src/main';
 import { DEFAULT_LEAD_WORDS } from '../../shared/types';
 import type { FakeStore } from './fake-store';
 import { candidateOf, makeDeps, req, type GeminiSpy } from './helpers';
@@ -22,35 +22,52 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-describe('apps-script/main answerPost (Ruling 3)', () => {
-  const makeLock = () => ({ waitLock: vi.fn((_ms: number) => {}), releaseLock: vi.fn(() => {}) }) satisfies PostLock;
+const makeLock = () => ({ waitLock: vi.fn((_ms: number) => {}), releaseLock: vi.fn(() => {}) }) satisfies ScriptLock;
+const lockTimeout = () => { throw new Error('Lock timeout: another process was holding the lock for too long.'); };
 
-  it('answers inside the script lock and releases it', () => {
+describe('apps-script/main answerPost (Ruling 3)', () => {
+  it('answers inside the script lock, flushes the Sheet writes, then releases it', () => {
     const lock = makeLock();
-    expect(answerPost(heartbeatBody, lock, () => deps)).toEqual({ ok: true, settings: { dedicatedNumber: '9000000010', leadWords: DEFAULT_LEAD_WORDS } });
+    let stateAtFlush: string | null = null;
+    const flush = vi.fn(() => { stateAtFlush = store.state.lastState; });
+    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual({ ok: true, settings: { dedicatedNumber: '9000000010', leadWords: DEFAULT_LEAD_WORDS } });
     expect(lock.waitLock).toHaveBeenCalledWith(30000);
+    expect(stateAtFlush).toBe('ready');                    // flushed after the handler wrote
+    expect(flush).toHaveBeenCalledTimes(1);
     expect(lock.releaseLock).toHaveBeenCalledTimes(1);
-    expect(store.state.lastState).toBe('ready');
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lock.releaseLock.mock.invocationCallOrder[0]);
+  });
+  it('answers server_error when the flush fails, and still releases the lock', () => {   // Fix round 1
+    const lock = makeLock();
+    const flush = vi.fn(() => { throw new Error('Service Spreadsheets timed out'); });
+    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual(SERVER_ERROR);
+    expect(lock.releaseLock).toHaveBeenCalledTimes(1);
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lock.releaseLock.mock.invocationCallOrder[0]);
+    expect(consoleError).toHaveBeenCalled();
   });
   it.each([['not json'], [''], [undefined]])('answers bad_request to a body that is not JSON (%o), without the lock', body => {
     const lock = makeLock();
-    expect(answerPost(body, lock, () => deps)).toEqual({ ok: false, error: 'bad_request' });
+    const flush = vi.fn(() => {});
+    expect(answerPost(body, lock, flush, () => deps)).toEqual({ ok: false, error: 'bad_request' });
     expect(lock.waitLock).not.toHaveBeenCalled();
+    expect(flush).not.toHaveBeenCalled();
   });
   it('passes a JSON body of the wrong shape to the handler, which answers bad_request', () => {
-    expect(answerPost('{"secret":"s"}', makeLock(), () => deps)).toEqual({ ok: false, error: 'bad_request' });
+    expect(answerPost('{"secret":"s"}', makeLock(), () => {}, () => deps)).toEqual({ ok: false, error: 'bad_request' });
   });
   it('answers server_error to a lock timeout and changes nothing', () => {
     const lock = makeLock();
-    lock.waitLock.mockImplementation(() => { throw new Error('Lock timeout: another process was holding the lock for too long.'); });
-    expect(answerPost(heartbeatBody, lock, () => deps)).toEqual(SERVER_ERROR);
+    const flush = vi.fn(() => {});
+    lock.waitLock.mockImplementation(lockTimeout);
+    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual(SERVER_ERROR);
     expect(store.state.lastHeartbeatAt).toBeNull();
+    expect(flush).not.toHaveBeenCalled();
     expect(lock.releaseLock).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalled();
   });
   it('answers server_error when the Sheet can\'t be opened, and still releases the lock', () => {
     const lock = makeLock();
-    expect(answerPost(heartbeatBody, lock, () => { throw new Error('Service Spreadsheets failed'); })).toEqual(SERVER_ERROR);
+    expect(answerPost(heartbeatBody, lock, () => {}, () => { throw new Error('Service Spreadsheets failed'); })).toEqual(SERVER_ERROR);
     expect(lock.releaseLock).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalled();
   });
@@ -134,5 +151,40 @@ describe('apps-script/main runTimer (Ruling 4)', () => {
     runTimer(timer);
     expect(store.state.lastError).toBe('Service timed out');
     expect(store.status?.status).toBe('Working');
+  });
+});
+
+describe('apps-script/main timedRun (Rulings 3 and 4)', () => {
+  let timer: TimerDeps;
+  beforeEach(() => {
+    timer = { ...deps, sendEmail: vi.fn((_to: string, _subject: string, _body: string) => {}), sheetUrl: () => 'https://sheet.example/x' };
+  });
+
+  it('runs inside the script lock, flushes the Sheet writes, then releases it', () => {   // Fix round 1
+    const lock = makeLock();
+    let statusAtFlush: unknown = null;
+    const flush = vi.fn(() => { statusAtFlush = store.status?.status; });
+    timedRun(lock, flush, () => timer);
+    expect(lock.waitLock).toHaveBeenCalledWith(30000);
+    expect(statusAtFlush).toBe('Stopped');                 // flushed after the run wrote the Status tab
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(lock.releaseLock).toHaveBeenCalledTimes(1);
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lock.releaseLock.mock.invocationCallOrder[0]);
+  });
+  it('skips the run when the lock is busy', () => {
+    const lock = makeLock();
+    const flush = vi.fn(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    lock.waitLock.mockImplementation(lockTimeout);
+    timedRun(lock, flush, () => timer);
+    expect(store.status).toBeNull();
+    expect(flush).not.toHaveBeenCalled();
+    expect(lock.releaseLock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+  });
+  it('still releases the lock when the flush fails', () => {   // Fix round 1
+    const lock = makeLock();
+    expect(() => timedRun(lock, () => { throw new Error('Service Spreadsheets timed out'); }, () => timer)).toThrow('Service Spreadsheets timed out');
+    expect(lock.releaseLock).toHaveBeenCalledTimes(1);
   });
 });

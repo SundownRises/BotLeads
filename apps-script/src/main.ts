@@ -17,14 +17,14 @@ const SECRET_PROPERTY = 'SHARED_SECRET';
 const TIME_ZONE = 'Asia/Kolkata';
 const SERVER_ERROR: ExtResponse = { ok: false, error: 'server_error' };
 
-export interface PostLock { waitLock(timeoutInMillis: number): void; releaseLock(): void }
+export interface ScriptLock { waitLock(timeoutInMillis: number): void; releaseLock(): void }
 export interface TimerDeps extends HandlerDeps { sendEmail(to: string, subject: string, body: string): void; sheetUrl(): string }
 
 /** The web app's POST handler. It always answers JSON: an HTML error page would break the extension's outbox. */
 export function doPost(e: GoogleAppsScript.Events.DoPost): GoogleAppsScript.Content.TextOutput {
   let res = SERVER_ERROR;
   try {
-    res = answerPost(e?.postData?.contents, LockService.getScriptLock(), () => liveDeps(SpreadsheetApp.getActiveSpreadsheet()));
+    res = answerPost(e?.postData?.contents, LockService.getScriptLock(), flushSheet, () => liveDeps(SpreadsheetApp.getActiveSpreadsheet()));
   } catch (err) {
     console.error(err);
   }
@@ -35,9 +35,11 @@ export function doPost(e: GoogleAppsScript.Events.DoPost): GoogleAppsScript.Cont
  * The answer to one POST body. Never throws.
  * - A body that isn't JSON is `bad_request`, without waiting for the lock.
  * - The request runs inside the script lock, which the timed run takes too, so writes never
- *   overlap. A lock timeout, or any error, is `server_error`, which the extension retries.
+ *   overlap. Its Sheet writes are flushed before the lock is released, so the next request sees
+ *   them. A lock timeout, a failed flush, or any other error is `server_error`, which the
+ *   extension retries.
  */
-export function answerPost(contents: unknown, lock: PostLock, makeDeps: () => HandlerDeps): ExtResponse {
+export function answerPost(contents: unknown, lock: ScriptLock, flush: () => void, makeDeps: () => HandlerDeps): ExtResponse {
   let body: unknown;
   try {
     body = JSON.parse(typeof contents === 'string' ? contents : '');
@@ -51,7 +53,9 @@ export function answerPost(contents: unknown, lock: PostLock, makeDeps: () => Ha
     return SERVER_ERROR;
   }
   try {
-    return handleRequest(body, makeDeps());
+    const res = handleRequest(body, makeDeps());
+    flush();
+    return res;
   } catch (e) {
     console.error(e);
     return SERVER_ERROR;
@@ -60,9 +64,20 @@ export function answerPost(contents: unknown, lock: PostLock, makeDeps: () => Ha
   }
 }
 
-/** The timed run. If a request holds the lock for 30 seconds, this run is skipped; the next is 15 minutes later. */
+/** The timed run, every 15 minutes. */
 export function onTimer(): void {
-  const lock = LockService.getScriptLock();
+  timedRun(LockService.getScriptLock(), flushSheet, () => {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    return { ...liveDeps(ss), sendEmail: (to, subject, body) => MailApp.sendEmail(to, subject, body), sheetUrl: () => ss.getUrl() };
+  });
+}
+
+/**
+ * runTimer inside the script lock, with its Sheet writes flushed before the lock is released.
+ * If a request holds the lock for 30 seconds, this run is skipped; the next is 15 minutes later.
+ * A failed flush throws, after the lock is released, so the execution shows as failed.
+ */
+export function timedRun(lock: ScriptLock, flush: () => void, makeDeps: () => TimerDeps): void {
   try {
     lock.waitLock(LOCK_WAIT_MS);
   } catch {
@@ -70,8 +85,8 @@ export function onTimer(): void {
     return;
   }
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    runTimer({ ...liveDeps(ss), sendEmail: (to, subject, body) => MailApp.sendEmail(to, subject, body), sheetUrl: () => ss.getUrl() });
+    runTimer(makeDeps());
+    flush();
   } finally {
     lock.releaseLock();
   }
@@ -132,6 +147,11 @@ export function setup(): void {
 
   if (email === '') Logger.log('Your email address could not be read. Type the alert email into the Settings tab.');
   Logger.log(`BotLeads is set up. The shared secret for the extension's options page is: ${secret}`);
+}
+
+// Apps Script batches Sheet writes; this commits them. Google's Lock docs say to do it before releaseLock.
+function flushSheet(): void {
+  SpreadsheetApp.flush();
 }
 
 // The handler's deps over the live Sheet, Gemini and clock. No secret set means every request is bad_secret.
