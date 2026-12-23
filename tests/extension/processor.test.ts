@@ -6,6 +6,7 @@ import { FORMATTED_LEAD, NEAR_MISS_CHAT, OFF_FORMAT_LEAD, OFF_FORMAT_MENTIONS, U
 // Every number, id and name here is invented.
 const SETTINGS: ExtSettings = { dedicatedNumber: '9000000010', leadWords: DEFAULT_LEAD_WORDS };
 const NOW_S = 1798003000;    // 2026-12-23T05:16:40Z
+const INSTALLED_AT = 1798000000;   // 2026-12-23T04:26:40Z
 const POSTED = 1798002720;   // 2026-12-23T05:12:00Z
 const GROUP = { id: 'g1@g.us', name: 'Referrals A' };
 const OTHER = { id: 'g2@g.us', name: 'Referrals B' };
@@ -64,6 +65,7 @@ function setup(checkpoints: Record<string, number> = {}) {
   const deps = {
     adapter,
     checkpoints,
+    installedAt: INSTALLED_AT,
     saveCheckpoint: vi.fn<(chatId: string, ts: number) => void>(),
     sendCandidate: vi.fn<(c: Candidate) => void>(),
     sendRevoke: vi.fn<(messageId: string) => void>(),
@@ -149,11 +151,22 @@ describe('extension/processor: account check', () => {
 
     await processor.updateSettings(SETTINGS);
     expect(processor.getState()).toBe('ready');
+    expect(adapter.waitUntilReady.mock.calls).toEqual([[120000], [120000]]);   // waits for WhatsApp Web again first
     expect(adapter.getMessagesAfter).toHaveBeenCalledWith(GROUP.id, 100, 50);
     expect(sentKeys(deps)).toEqual(['m1|0', 'm2|0']);
 
     adapter.emitNew(msg({ id: 'm3', timestamp: POSTED + 120 }));   // handlers were registered once only
     expect(sentKeys(deps)).toEqual(['m1|0', 'm2|0', 'm3|0']);
+  });
+
+  it('a catch-up started by updateSettings whose ready wait fails is error', async () => {
+    const { adapter, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    await processor.start({ ...SETTINGS, dedicatedNumber: '9000000099' });
+    adapter.readyFails = true;
+    await processor.updateSettings(SETTINGS);
+    expect(processor.getState()).toBe('error');
+    expect(adapter.listGroups).not.toHaveBeenCalled();
   });
 
   it('updateSettings re-checks the account: a valid number keeps ready without a new catch-up; a changed one stops processing', async () => {
@@ -166,6 +179,49 @@ describe('extension/processor: account check', () => {
     expect(processor.getState()).toBe('wrong_account');
     adapter.emitNew(msg());
     nothingSent(deps);
+  });
+
+  it('a dedicated number changed during catch-up is wrong_account when it ends; waiting events are not sent', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    let changing: Promise<void> | null = null;
+    adapter.beforePage = () => {
+      adapter.emitNew(msg({ id: 'live', chatId: OTHER.id, chatName: OTHER.name }));
+      adapter.emitRevoke('m0');
+      changing = processor.updateSettings({ ...SETTINGS, dedicatedNumber: '9000000099' });
+    };
+    await processor.start(SETTINGS);
+    await changing;
+    expect(processor.getState()).toBe('wrong_account');
+    expect(sentKeys(deps)).not.toContain('live|0');
+    expect(deps.sendRevoke).not.toHaveBeenCalled();
+    adapter.emitNew(msg({ id: 'later', timestamp: POSTED + 60 }));
+    expect(sentKeys(deps)).not.toContain('later|0');
+  });
+
+  it('updateSettings during catch-up does not start a second catch-up', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg()];
+    let updating: Promise<void> | null = null;
+    adapter.beforePage = () => { updating ??= processor.updateSettings(SETTINGS); };
+    await processor.start(SETTINGS);
+    await updating;
+    expect(processor.getState()).toBe('ready');
+    expect(adapter.listGroups).toHaveBeenCalledTimes(1);
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+  });
+
+  it('updateSettings in error stays error until start is called again', async () => {
+    const { adapter, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.failMessagesFor = GROUP.id;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('error');
+    adapter.failMessagesFor = null;
+    await processor.updateSettings(SETTINGS);
+    expect(processor.getState()).toBe('error');
+    expect(adapter.listGroups).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -263,15 +319,28 @@ describe('extension/processor: handling messages', () => {
 });
 
 describe('extension/processor: checkpoints and catch-up', () => {
-  it('a group without a checkpoint starts from now and is not read', async () => {
+  it('a group without a checkpoint is read from the install time, skipping everything before it', async () => {
+    const { adapter, deps, processor } = setup();
+    adapter.groups = [GROUP];
+    adapter.messages = [
+      msg({ id: 'before', timestamp: INSTALLED_AT - 60 }),
+      msg({ id: 'near', body: NEAR_MISS_CHAT, timestamp: INSTALLED_AT + 60 }),
+      msg({ id: 'card', type: 'vcard', timestamp: INSTALLED_AT + 120 }),
+    ];
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('ready');
+    expect(adapter.getMessagesAfter.mock.calls).toEqual([[GROUP.id, INSTALLED_AT, 50]]);
+    expect(deps.sendCandidate).not.toHaveBeenCalled();
+    expect(deps.saveNearMiss).toHaveBeenCalledTimes(1);
+    expect(deps.saveCheckpoint.mock.lastCall).toEqual([GROUP.id, INSTALLED_AT + 120]);
+  });
+
+  it('a lead posted after install in a group without a checkpoint is a candidate', async () => {
     const { adapter, deps, processor } = setup();
     adapter.groups = [GROUP];
     adapter.messages = [msg()];
     await processor.start(SETTINGS);
-    expect(deps.saveCheckpoint).toHaveBeenCalledWith(GROUP.id, NOW_S);
-    expect(adapter.getMessagesAfter).not.toHaveBeenCalled();
-    expect(deps.sendCandidate).not.toHaveBeenCalled();
-    expect(processor.getState()).toBe('ready');
+    expect(deps.sendCandidate.mock.calls[0][0]).toMatchObject({ messageKey: 'm1|0', group: 'Referrals A', postedAt: '2026-12-23T05:12:00.000Z' });
   });
 
   it('pages through 120 messages oldest first, sends each once despite overlapping pages, and ends at the newest', async () => {
@@ -447,5 +516,50 @@ describe('extension/processor: checkpoints and catch-up', () => {
     expect(adapter.waitUntilReady).toHaveBeenCalledWith(120000);
     expect(processor.getState()).toBe('error');
     expect(adapter.listGroups).not.toHaveBeenCalled();
+  });
+
+  it('a second start after error reaches ready and catches up', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg()];
+    adapter.readyFails = true;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('error');
+
+    adapter.readyFails = false;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('ready');
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+    adapter.emitNew(msg({ id: 'm2', timestamp: POSTED + 60 }));
+    expect(sentKeys(deps)).toEqual(['m1|0', 'm2|0']);
+  });
+
+  it('a start during the ready wait supersedes it before anything is read', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg()];
+    await Promise.all([processor.start(SETTINGS), processor.start(SETTINGS)]);
+    expect(processor.getState()).toBe('ready');
+    expect(adapter.listGroups).toHaveBeenCalledTimes(1);
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+  });
+
+  it('a start during a catch-up supersedes it: each message is handled once and waiting events survive', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg({ id: 'a1' })];
+    let restart: Promise<void> | null = null;
+    adapter.beforePage = () => {
+      if (restart !== null) return;
+      adapter.emitRevoke('a0');
+      adapter.waitUntilReady.mockImplementationOnce(() => new Promise(resolve => setTimeout(resolve, 0)));
+      restart = processor.start(SETTINGS);   // e.g. a reconnect, whose ready wait takes a moment
+    };
+    await processor.start(SETTINGS);
+    await restart;
+    expect(processor.getState()).toBe('ready');
+    expect(adapter.getMessagesAfter).toHaveBeenCalledTimes(2);
+    expect(sentKeys(deps)).toEqual(['a1|0']);
+    expect(deps.sendRevoke.mock.calls).toEqual([['a0']]);
   });
 });

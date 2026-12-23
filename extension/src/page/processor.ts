@@ -24,6 +24,7 @@ export interface WaAdapter {
 export interface ProcessorDeps {
   adapter: WaAdapter;
   checkpoints: Record<string, number>;   // per group: the newest message timestamp handled
+  installedAt: number;                   // epoch seconds; a group without a checkpoint is read from here
   saveCheckpoint(chatId: string, ts: number): void;
   sendCandidate(c: Candidate): void;
   sendRevoke(messageId: string): void;
@@ -32,7 +33,7 @@ export interface ProcessorDeps {
 }
 
 export interface Processor {
-  start(settings: ExtSettings): Promise<void>;          // ready wait, account check, catch-up, then live
+  start(settings: ExtSettings): Promise<void>;          // ready wait, account check, catch-up, then live; supersedes a run in flight
   updateSettings(s: ExtSettings): Promise<void>;        // re-checks the account; catches up if it just became valid
   handle(m: WaMessage): void;                           // a live new message
   getState(): ExtState;
@@ -49,8 +50,9 @@ type LiveEvent = { kind: 'message'; m: WaMessage; isEdit: boolean } | { kind: 'r
 /**
  * Picks the possible leads out of the dedicated number's group messages.
  * - Nothing is read or sent unless WhatsApp Web is logged in to the dedicated number.
- * - On start, and whenever the account becomes valid again, each group is caught up from its
- *   checkpoint, oldest first. Live events that arrive meanwhile wait and are handled after.
+ * - On start, and whenever the account becomes valid again, it waits for WhatsApp Web, then catches
+ *   up each group from its checkpoint, oldest first. Live events that arrive meanwhile wait and
+ *   are handled after, once the account is checked again.
  * - Live events in any other non-ready state are dropped; the checkpoints don't move, so the
  *   next catch-up reads those messages.
  */
@@ -59,8 +61,8 @@ export function createProcessor(deps: ProcessorDeps): Processor {
   const checkpoints: Record<string, number> = { ...deps.checkpoints };
   let settings: ExtSettings = { dedicatedNumber: '', leadWords: [] };
   let state: ExtState = 'loading';
-  let waiting: LiveEvent[] = [];   // live events held while a catch-up runs
-  let run = 0;                     // id of the newest catch-up run
+  let waiting: LiveEvent[] = [];   // live events held while a run is loading; kept when a newer run supersedes it
+  let run = 0;                     // id of the newest run of connect()
   let listening = false;
 
   function stop(s: ExtState): void {
@@ -114,72 +116,69 @@ export function createProcessor(deps: ProcessorDeps): Processor {
     deps.saveCheckpoint(chatId, ts);
   }
 
-  async function catchUp(): Promise<void> {
+  // Stops with logged_out or wrong_account unless WhatsApp Web is logged in to the dedicated number.
+  function accountOk(): boolean {
+    const problem = accountProblem();
+    if (problem !== null) stop(problem);
+    return problem === null;
+  }
+
+  // One run: wait for WhatsApp Web, check the account, catch up, check the account again (the
+  // settings may have changed meanwhile), then go live. A newer run supersedes this one.
+  async function connect(): Promise<void> {
     const id = ++run;
     state = 'loading';
     const current = (): boolean => id === run && state === 'loading';   // false after a logout or a newer run
     const handled = new Set<string>();   // pages overlap, and live events may repeat what catch-up read
-    const firstTime = (m: WaMessage): boolean => {
-      const key = messageKey(m);
-      if (handled.has(key)) return false;
-      handled.add(key);
-      return true;
-    };
-
     try {
-      for (const group of await adapter.listGroups()) {
-        if (!current()) return;
-        const saved = checkpoints[group.id];
-        if (saved === undefined) {
-          advanceCheckpoint(group.id, deps.nowSeconds());   // a group seen for the first time starts from now
-          continue;
-        }
-        let afterTs = saved;
-        for (;;) {
-          const page = await adapter.getMessagesAfter(group.id, afterTs, PAGE_SIZE);
-          if (!current()) return;
-          for (const m of page) if (firstTime(m)) processMessage(m, false);
-          if (page.length < PAGE_SIZE) break;
-          // Pages include afterTs. A full page all in one second would repeat forever, so step past it.
-          const newest = Math.max(...page.map(m => m.timestamp));
-          afterTs = newest > afterTs ? newest : afterTs + 1;
-        }
-      }
+      await adapter.waitUntilReady(READY_TIMEOUT_MS);
+      if (!current()) return;
+      listen();
+      if (!accountOk()) return;
+      await catchUp(current, handled);
     } catch {
       if (current()) stop('error');   // checkpoints saved so far stay
       return;
     }
-    if (!current()) return;
+    if (!current() || !accountOk()) return;
 
     state = 'ready';
     for (const ev of waiting.splice(0)) {
-      if (ev.kind === 'message' && !firstTime(ev.m)) continue;
+      if (ev.kind === 'message' && !firstTime(handled, ev.m)) continue;
       apply(ev);
+    }
+  }
+
+  // Reads each group from its checkpoint, or from the install time if it has none, oldest first.
+  async function catchUp(current: () => boolean, handled: Set<string>): Promise<void> {
+    for (const group of await adapter.listGroups()) {
+      if (!current()) return;
+      let afterTs = checkpoints[group.id] ?? deps.installedAt;
+      for (;;) {
+        const page = await adapter.getMessagesAfter(group.id, afterTs, PAGE_SIZE);
+        if (!current()) return;
+        for (const m of page) if (firstTime(handled, m)) processMessage(m, false);
+        if (page.length < PAGE_SIZE) break;
+        // Pages include afterTs. A full page all in one second would repeat forever, so step past it.
+        const newest = Math.max(...page.map(m => m.timestamp));
+        afterTs = newest > afterTs ? newest : afterTs + 1;
+      }
     }
   }
 
   return {
     async start(s) {
       settings = s;
-      try {
-        await adapter.waitUntilReady(READY_TIMEOUT_MS);
-      } catch {
-        stop('error');
-        return;
-      }
-      listen();
-      const problem = accountProblem();
-      if (problem !== null) stop(problem);
-      else await catchUp();
+      await connect();
     },
 
     async updateSettings(s) {
       settings = s;
-      // While loading, start or the running catch-up goes on. An error stays until WhatsApp Web is reloaded.
+      // While loading, the run in flight checks the account again before going ready. An error waits for the next start.
       if (state === 'loading' || state === 'error') return;
       const problem = accountProblem();
       if (problem !== null) stop(problem);
-      else if (state !== 'ready') await catchUp();
+      else if (state !== 'ready') await connect();   // just became valid
     },
 
     handle(m) {
@@ -198,6 +197,14 @@ function toCandidate(m: WaMessage, c: Classification, isEdit: boolean): Candidat
     text: c.text, quotedText: c.quotedText, phones: c.phones, labelsFound: c.labelsFound, ruleFields: c.ruleFields,
     isEdit,
   };
+}
+
+// True the first time a message key is seen in this set, and records it.
+function firstTime(handled: Set<string>, m: WaMessage): boolean {
+  const key = messageKey(m);
+  if (handled.has(key)) return false;
+  handled.add(key);
+  return true;
 }
 
 function messageKey(m: WaMessage): string {
