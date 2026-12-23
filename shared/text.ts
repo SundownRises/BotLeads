@@ -4,9 +4,12 @@ export interface PhoneMatch {
   digits: string;  // the 10-digit number, no spaces or dashes
 }
 
-// An Indian mobile number: optional +91 / 91 / 0 prefix, then 10 digits starting 6-9,
-// with optional single spaces or dashes between digits. Not part of a longer number.
-const PHONE_RE = /(?<![\d+])(?:\+?91[\s-]?|0)?([6-9](?:[\s-]?\d){9})(?!\d)/g;
+// An Indian mobile number: optional +91 / 91 / 0 prefix, then 10 digits starting 6-9. Between
+// the digits, and after +91 / 91, may sit up to 2 spaces, tabs, no-break spaces or dashes in a
+// row, but never a line break (Ruling 67). Not part of a longer number.
+const SEPARATOR = '[ \\t\\u00a0-]{0,2}';
+const SEPARATOR_CHARS = /[ \t\u00a0-]/g;
+const PHONE_RE = new RegExp(`(?<![\\d+])(?:\\+?91${SEPARATOR}|0)?([6-9](?:${SEPARATOR}\\d){9})(?!\\d)`, 'g');
 
 const MENTION_RE = /@\d+/g;
 
@@ -29,7 +32,7 @@ export function findPhones(s: string): PhoneMatch[] {
     matches.push({
       start: m.index,
       end: m.index + m[0].length,
-      digits: m[1].replace(/[\s-]/g, ''),
+      digits: m[1].replace(SEPARATOR_CHARS, ''),
     });
   }
   return matches;

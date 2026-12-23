@@ -12,6 +12,25 @@ describe('shared/text', () => {
   it('spans the whole match, prefix included, so masking can replace it', () => {
     expect(findPhones('Call +91 90000 00003.')).toEqual([{ start: 5, end: 20, digits: '9000000003' }]);
   });
+  describe('separators between digits (Ruling 67)', () => {
+    it.each([
+      ['two spaces', '90000  00001'],
+      ['a tab', '90000\t00001'],
+      ['a no-break space', '90000\u00a000001'],
+      ['a space and a dash', '90000 -00001'],
+      ['a prefix and two spaces', '+91  9000000001'],
+    ])('finds a phone with %s', (_name, s) => {
+      expect(findPhones(s).map(p => p.digits)).toEqual(['9000000001']);
+    });
+    it.each([
+      ['a newline', 'Age 7\n900000001'],
+      ['a newline inside the number', '90000\n00001'],
+      ['three spaces', '90000   00001'],
+      ['a newline after a prefix and a 9-digit number', '+91\n900000001'],
+    ])('finds no phone across %s', (_name, s) => {
+      expect(findPhones(s)).toEqual([]);
+    });
+  });
   it('rejects numbers not starting 6-9 and digits inside longer numbers', () => {
     expect(findPhones('1234567890 and 99990000000000').map(p => p.digits)).toEqual([]);
   });

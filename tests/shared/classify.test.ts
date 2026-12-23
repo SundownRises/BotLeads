@@ -59,6 +59,10 @@ describe('shared/classify', () => {
     });
     expect([other.phones, other.ruleFields.phone]).toEqual([['9000000007'], '9000000007']);
   });
+  it('finds no phone split across the reply and its quoted message (Ruling 67)', () => {
+    const c = classify({ body: 'pls call patient on 90000', quotedBody: '00001 for the assessment', mentionedNumbers: [], leadWords: W });
+    expect(c.phones).toEqual([]);
+  });
   it('lists each phone once, in order found', () => {
     const c = classify({ body: 'call 9000000003 or +91 90000 00004, again 9000000003', quotedBody: null, mentionedNumbers: [], leadWords: W });
     expect(c.phones).toEqual(['9000000003', '9000000004']);

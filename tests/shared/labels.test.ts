@@ -29,6 +29,23 @@ describe('shared/labels', () => {
       { key: 'patient_age', value: '25' },
     ]);
   });
+  describe('the last label (Ruling 66)', () => {
+    it('ends at the first blank line, so a sign-off is not part of it', () => {
+      const signedOff = `${FORMATTED_LEAD}\n\nThanks / Dr Mehta Test, 9000000055`;
+      expect(matchLabels(signedOff).labels.at(-1)).toEqual({ key: 'remarks', value: 'sleep disturbance' });
+      expect(extractRuleFields(signedOff)).toMatchObject({ remarks: 'sleep disturbance', phone: '9000000001' });
+    });
+    it('may start on the line after the label, past blank lines, and run over several lines', () => {
+      expect(matchLabels('Patient Name: Asha\nRemarks:\n\nsleep disturbance\nsince May\n\nThanks').labels.at(-1))
+        .toEqual({ key: 'remarks', value: 'sleep disturbance\nsince May' });
+    });
+    it('leaves earlier values ending at the next label, blank lines and all', () => {
+      expect(matchLabels('Patient Name: Asha\n\nRao\nPatient Age: 25\n\nThanks').labels).toEqual([
+        { key: 'patient_name', value: 'Asha\n\nRao' },
+        { key: 'patient_age', value: '25' },
+      ]);
+    });
+  });
   it('extracts rule fields', () => {
     expect(extractRuleFields(FORMATTED_LEAD)).toEqual({ patientName: 'Asha Rao (Mother : Meena Rao)', age: 25, phone: '9000000001', remarks: 'sleep disturbance' });
   });

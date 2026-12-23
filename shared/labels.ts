@@ -21,28 +21,41 @@ const HEADING_SIMILARITY = 0.85;
  * Finds template labels such as "Patient Name:" (small typos allowed) and the heading
  * "Patient Referral Details". A value runs from the first `:` of its label line up to the
  * next line that matches a label, so values may contain colons and span several lines.
+ * The last label's value has no next label, so it ends at its first blank line instead
+ * (Ruling 66): a sign-off such as "Thanks / Dr X, <phone>" is not part of the Remarks.
  */
 export function matchLabels(text: string): LabelResult {
   const lines = text.split(/\r?\n/).map(line => line.replace(/[*_~]/g, ''));
   let heading = false;
   const labels: LabelMatch[] = [];
   let open: { key: LabelKey; lines: string[] } | null = null;
-  const closeOpen = () => {
-    if (open) labels.push({ key: open.key, value: open.lines.join('\n').trim() });
+  const closeOpen = (last: boolean) => {
+    if (open) labels.push({ key: open.key, value: (last ? toFirstBlankLine(open.lines) : open.lines).join('\n').trim() });
   };
 
   for (const line of lines) {
     if (similarity(lettersAndSpaces(line), HEADING) >= HEADING_SIMILARITY) heading = true;
     const key = labelKeyOf(line);
     if (key) {
-      closeOpen();
+      closeOpen(false);
       open = { key, lines: [line.slice(line.indexOf(':') + 1)] };
     } else {
       open?.lines.push(line);
     }
   }
-  closeOpen();
+  closeOpen(true);
   return { heading, labels };
+}
+
+// The value's lines up to its first blank line. Blank lines before the value starts don't count.
+function toFirstBlankLine(lines: string[]): string[] {
+  const kept: string[] = [];
+  for (const line of lines) {
+    const blank = line.trim() === '';
+    if (blank && kept.some(l => l.trim() !== '')) break;
+    kept.push(line);
+  }
+  return kept;
 }
 
 /** The fields the rules can pull out of a template. Missing or blank fields are null. */
