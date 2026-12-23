@@ -63,6 +63,12 @@ export class FakeStore implements SheetStore {
     this.toCheck = this.toCheck.filter(r => r.ref !== ref);
   }
 
+  replaceToCheck(ref: string, row: ToCheckRow): void {
+    const i = this.toCheck.findIndex(r => r.ref === ref);
+    if (i === -1) this.toCheck.push({ ...row });
+    else this.toCheck[i] = { ...row };
+  }
+
   readSettings(): Settings {
     return { ...this.settings, leadWords: [...this.settings.leadWords] };
   }

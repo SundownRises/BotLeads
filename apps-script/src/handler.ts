@@ -7,7 +7,7 @@ import type { Candidate, ExtRequest, ExtResponse, ExtState, LabelKey, RuleFields
 import type { GeminiOutcome, GeminiRequestInput } from './gemini';
 import { maskPhones } from './mask';
 import { outcomeOf, routeCandidate, type Action } from './route';
-import type { SheetStore } from './store';
+import type { SheetStore, ToCheckRow } from './store';
 
 export interface HandlerDeps { store: SheetStore; askGemini(input: GeminiRequestInput): GeminiOutcome; secret: string; now(): Date }
 
@@ -63,11 +63,17 @@ export function processCandidate(c: Candidate, deps: HandlerDeps, opts: { isRetr
   const previousLeads = c.isEdit ? store.leadsForMessage(c.messageId) : [];
   const actions = routeCandidate({ candidate: c, gemini, phoneMap: map, recentLeads, previousLeads, now });
 
-  // A retry swaps its old To check row only once its leads are written, so a failed write leaves
-  // the row for the next try. The old row goes before any new one, as both share the same Ref.
+  // A retry writes its leads first, then overwrites its old To check row in place, or removes it
+  // if nothing goes to To check. Until the To check step succeeds, the old row stays as it was.
+  // Until the Log is updated, the item is still AI unavailable, so a later run retries it.
   writeLeads(actions, store);
-  if (opts.isRetry) store.removeToCheck(c.messageKey);
-  writeToCheck(actions, c, store);
+  const check = toCheckRow(actions, c);
+  if (opts.isRetry) {
+    if (check === null) store.removeToCheck(c.messageKey);
+    else store.replaceToCheck(c.messageKey, check);
+  } else if (check !== null) {
+    store.appendToCheck(check);
+  }
 
   const outcome = outcomeOf(actions);
   const geminiRaw = gemini.ok ? gemini.raw : `Gemini error (${gemini.error})${gemini.raw === '' ? '' : `: ${gemini.raw}`}`;
@@ -120,13 +126,11 @@ function writeLeads(actions: Action[], store: SheetStore): void {
   }
 }
 
-// At most one To check row: rows are keyed by Ref (the message key), so a message's first
-// reason is the one shown.
-function writeToCheck(actions: Action[], c: Candidate, store: SheetStore): void {
+// The message's To check row, or null if nothing goes there. At most one: rows are keyed by Ref
+// (the message key), so a message's first reason is the one shown.
+function toCheckRow(actions: Action[], c: Candidate): ToCheckRow | null {
   const check = actions.find((a): a is Extract<Action, { kind: 'to_check' }> => a.kind === 'to_check');
-  if (check !== undefined) {
-    store.appendToCheck({ postedAt: new Date(c.postedAt), group: c.group, why: check.why, original: c.text, ref: c.messageKey });
-  }
+  return check === undefined ? null : { postedAt: new Date(c.postedAt), group: c.group, why: check.why, original: c.text, ref: c.messageKey };
 }
 
 // What the rules found, for the Log. The candidate doesn't carry the rule or the lead words,

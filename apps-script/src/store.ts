@@ -35,6 +35,8 @@ export interface SheetStore {
   appendToCheck(row: ToCheckRow): void;
   /** Removes the To check row whose Ref is `ref`. */
   removeToCheck(ref: string): void;
+  /** Overwrites the To check row whose Ref is `ref` in place, or appends `row` if there is none. */
+  replaceToCheck(ref: string, row: ToCheckRow): void;
   readSettings(): Settings;
   readState(): ServiceState;
   writeState(s: ServiceState): void;

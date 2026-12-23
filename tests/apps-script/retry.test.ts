@@ -67,6 +67,15 @@ describe('apps-script/retry', () => {
       expect(store.state.lastError).toBe('Service timed out');
       expectFirstLeftAndSecondResolved();
     });
+    it('keeps the AI unavailable row when swapping it for a new To check row fails', () => {   // Fix round 2, Ruling 25
+      gemini.mockReturnValue({ ok: true, raw: '', verdict: { verdict: 'unsure', reason: '', leads: [] } });
+      vi.spyOn(store, 'replaceToCheck').mockImplementationOnce(() => { throw new Error('Service timed out'); });
+      expect(retryUnavailable(deps, 10)).toBe(1);
+      expect(store.state.lastError).toBe('Service timed out');
+      expect(store.log.map(e => [e.messageKey, e.outcome])).toEqual([['m5|0', 'to_check:ai_unavailable'], ['m6|0', 'to_check:gemini_unsure']]);
+      expect(store.toCheck.map(r => [r.ref, r.why])).toEqual([['m5|0', 'AI unavailable'], ['m6|0', 'Gemini unsure']]);
+      expect(store.leads).toHaveLength(0);
+    });
     it('records an unreadable candidate, leaves that item and retries the next', () => {
       store.log[0].candidateJson = '{"messageKey": "m5|0"';   // cut short
       expect(retryUnavailable(deps, 10)).toBe(1);
