@@ -9,11 +9,12 @@ This means WhatsApp Web has changed, and wa-js (the library that reads it) needs
 1. **Update wa-js.** Run `npm run update-wajs`.
    This installs the newest wa-js, pins that exact version, rebuilds BotLeads and runs the tests. It ends with `Test Files … passed`, with nothing failed.
 2. **If the build or the tests fail,** open Claude Code in this folder and ask it: "npm run update-wajs failed. Fix the wa-js adapter against the new wa-js types, keep it read only, then run npm test, npm run typecheck and npm run build." Don't paste real messages into the chat.
-3. **Reload the extension, then WhatsApp Web.** In Chrome, open `chrome://extensions` and click **Reload** (the circular arrow) on the BotLeads card. Then reload the WhatsApp Web tab (F5). An open tab only gets the new version after a reload.
-4. **Check.** Within 15 minutes, the Status tab should show `Working`, and you get a "BotLeads is working again" email. The options page's **Last heartbeat** should end in `OK`.
-5. **Save the working version.** Ask Claude Code to commit the change (`package.json`, `package-lock.json`, and any fix it made).
+3. **Deploy.** Run `npm run deploy:script`. If step 2 changed code the Apps Script also uses, this uploads that change too. If nothing changed there, it says `Script is already up to date.`, and that's fine.
+4. **Reload the extension, then WhatsApp Web.** In Chrome, open `chrome://extensions` and click **Reload** (the circular arrow) on the BotLeads card. Then reload the WhatsApp Web tab (F5). An open tab only gets the new version after a reload.
+5. **Check.** Allow up to 30 minutes. The extension checks in every 15 minutes, and the Status tab is updated every 15 minutes, so it can take two rounds. Then the Status tab should show `Working`, and you get a "BotLeads is working again" email. The options page's **Last heartbeat** should end in `OK`.
+6. **Save the working version.** Ask Claude Code to commit the change (`package.json`, `package-lock.json`, and any fix it made).
 
-If it still says `Broken – needs update` after 30 minutes, ask Claude Code to look into it. Sometimes wa-js hasn't caught up with WhatsApp's change yet. Then run step 1 again in a day or two.
+If it still says `Broken – needs update` after 45 minutes, ask Claude Code to look into it. Sometimes wa-js hasn't caught up with WhatsApp's change yet. Then run step 1 again in a day or two.
 
 To check a lead gets through, post Message A from step 23 of `docs/SETUP-GUIDE.md` in BotLeads Test, with a new fake phone such as `9000000021`. Then delete the test row.
 
@@ -27,16 +28,16 @@ To check a lead gets through, post Message A from step 23 of `docs/SETUP-GUIDE.m
 | Gemini: `Key error` | The Gemini key is missing, wrong or cancelled. | Create a new key in Google AI Studio. In the Apps Script editor, go to **Project Settings → Script Properties** and replace the value of `GEMINI_API_KEY`. Until then, formatted leads with a phone still go to Leads using the rules alone. Other possible leads wait in To check as `AI unavailable`, and they're retried every 15 minutes. |
 | Gemini: `Limit reached - using rules only` | Gemini's free daily limit has been reached. | Nothing. Formatted leads with a phone still go to Leads, using the rules alone. Other possible leads go to To check as `AI unavailable`, and they're retried with Gemini every 15 minutes. |
 
-## When the Apps Script code changes
+## After any code change
 
-When Claude Code changes anything in `apps-script/`, run `npm run deploy:script`.
+Whenever Claude Code changes any code, wherever it is, do all three steps. Much of the code, such as the rules that find leads and phone numbers, is used both by the extension and by the Apps Script. If only one of them gets the change, the Apps Script can miss a phone number and send it to Gemini without hiding it.
 
-It builds the code and uploads it, then updates the same web app using the ID in `.deployment-id`. The URL stays the same, so you don't need to change anything in the extension. You should see `Pushed 2 files` (or `Script is already up to date.` if nothing changed), then `Redeployed AKfy… @<number>`, then `Done.`
+1. Run `npm test`. It should end with `Test Files … passed`, with nothing failed.
+2. Run `npm run deploy:script`. This builds everything, uploads the Apps Script code, and updates the same web app using the ID in `.deployment-id`. The URL stays the same, so you don't need to change anything in the extension's options page. You should see `Pushed 2 files` (or `Script is already up to date.` if the Apps Script part didn't change), then `Redeployed AKfy… @<number>`, then `Done.`
+3. In `chrome://extensions`, click **Reload** on the BotLeads card. Then reload the WhatsApp Web tab (F5).
 
 - If it says there's no `.deployment-id`, see step 11 ("Save the deployment ID") in `docs/SETUP-GUIDE.md`.
 - If the change added a permission to `apps-script/appsscript.json`, run `setup` once more in the Apps Script editor and allow the new permission. It's safe to run again: it keeps the shared secret and the Settings.
 - Never run `npx clasp create-deployment` again. That makes a new web app with a new URL.
 
-## When other extension code changes
-
-Run `npm test` and `npm run build`. Then do step 3 above: reload the extension, then the WhatsApp Web tab.
+Editing the Settings tab (for example, the Lead words) isn't a code change. The extension picks it up within 15 minutes, with nothing to run.

@@ -145,7 +145,7 @@ You should see `Deployed AKfy… @1`. The long word after `Deployed` is the **de
 
 `https://script.google.com/macros/s/<deployment ID>/exec`
 
-Don't run `create-deployment` again later, because that makes a second web app with a new URL. To update the code, use `npm run deploy:script` instead (see `docs/UPDATE-GUIDE.md`). It keeps this URL.
+Don't run `create-deployment` again later, because that makes a second web app with a new URL. After any code change, use `npm run deploy:script` instead (see "After any code change" in `docs/UPDATE-GUIDE.md`). It keeps this URL.
 
 ### 11. Save the deployment ID
 
@@ -220,7 +220,7 @@ Tell Claude Code what the table shows (it holds no message text), and also what 
 
 ### 16. Check that Status says Working
 
-Within 15 minutes, you should see both of these:
+Allow up to 30 minutes. The extension checks in every 15 minutes, and the Status tab is updated every 15 minutes, so it can take two rounds. Then you should see both of these:
 - the options page shows **Last heartbeat** as a time, followed by `IST, OK`
 - the Sheet's **Status** tab shows **Working** in green
 
@@ -270,7 +270,7 @@ What it's for: it runs the rules over a real group's history, on the laptop, so 
 
 You should see three counts in the terminal: `Messages`, `Possible leads` and `Near misses`. A report called `exports/group1.txt.report.html` appears next to the export. Open it in Chrome to see the possible leads and the near misses. This run uses the built-in lead words, not the list in your Settings tab.
 
-The export and the report contain real messages. Keep them in `exports/`, which git ignores. Don't paste them into Claude Code or any other chat, and delete them when you've finished. To change the rules, describe what was missed to Claude Code using made-up names and numbers.
+The export and the report contain real messages. Keep them in `exports/`, which git ignores. Don't paste them into Claude Code or any other chat, and delete them when you've finished. To change the rules, describe what was missed to Claude Code using made-up names and numbers. The rules run both in the extension and in the Apps Script (which hides phone numbers before Gemini sees them), so both need the new code. After Claude Code has changed them, follow "After any code change" in `docs/UPDATE-GUIDE.md`: run `npm run deploy:script`, then reload the extension and the WhatsApp Web tab.
 
 ## Part 6: End-to-end check (fake data only)
 
