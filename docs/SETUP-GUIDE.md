@@ -21,6 +21,8 @@ Privacy, in plain words:
 - WhatsApp chat exports go only in the `exports` folder, which git ignores (step 22). This folder is inside OneDrive, so OneDrive may still copy it to the cloud. Delete each export and its report when you've finished with them.
 - Never ask Claude Code to open a real chat, a chat export, a tuning report or the near-miss list. Describe what you see using made-up text instead.
 
+**The BotLeads folder is inside OneDrive.** OneDrive can swap a file it has copied to the cloud for an online-only placeholder, and then the laptop can't read it while offline. Chrome loads the extension from `dist`, and the tune tool reads `exports`, so in File Explorer right-click each of the `dist` and `exports` folders and choose **Always keep on this device**. Or move the whole BotLeads folder out of OneDrive, for example to `C:\BotLeads`. Either way, the cloud-copy point above still applies to anything inside OneDrive.
+
 ## Part 1: The laptop tools
 
 ### 1. Install Node.js
@@ -110,7 +112,7 @@ What it's for: it lets the script ask Gemini to confirm each possible lead.
 
 1. Go to Google AI Studio (https://aistudio.google.com) and sign in. Choose **Get API key**, then **Create API key**, and copy the key.
 2. In the Apps Script editor, click **Project Settings** (the gear icon on the left).
-3. Under **Script Properties**, click **Add script property**. For Property, type `GEMINI_API_KEY`. For Value, paste the key. Click **Save script properties**.
+3. Under **Script Properties**, click **Edit script properties**, then **Add script property**. For Property, type `GEMINI_API_KEY`. For Value, paste the key. Click **Save script properties**.
 
 You should see `GEMINI_API_KEY` in the list, next to `SHARED_SECRET`. Leave the other properties alone.
 
@@ -169,6 +171,8 @@ What it's for: it installs BotLeads in Chrome from the folder the build made.
 3. Click **Load unpacked** and choose the `dist\extension` folder inside BotLeads.
 
 You should see a **BotLeads** card for version 1.0.0, with no red **Errors** button.
+
+Never click **Remove** on the BotLeads card. Removing the extension deletes the possible leads it hasn't sent yet and the checkpoints it catches up from. To load a new build, click **Reload** (the circular arrow) instead. That's the safe button.
 
 ### 13. Connect the extension to the web app
 
@@ -230,11 +234,12 @@ If Status shows something else, see the table in `docs/UPDATE-GUIDE.md`.
 
 What it's for: BotLeads only sees messages while the laptop is awake and Chrome and WhatsApp Web are running.
 
-### 17. Chrome opens at sign-in, with WhatsApp Web pinned
+### 17. Chrome opens at sign-in, with WhatsApp Web pinned and always active
 
 1. Right-click the WhatsApp Web tab and choose **Pin**.
 2. In Chrome's **Settings → On startup**, choose **Continue where you left off**, so the pinned tab comes back.
 3. Press **Windows key + R**, type `shell:startup` and press Enter. A folder opens. Put a Chrome shortcut in it: in the Start menu, right-click Chrome, choose **Open file location**, and copy the Chrome shortcut into the startup folder.
+4. In Chrome's **Settings → Performance**, find **Always keep these sites active** and click **Add**. Type `web.whatsapp.com` and click **Add**. Otherwise Chrome's Memory Saver may put the WhatsApp Web tab to sleep when it's in the background, and a sleeping tab reads nothing.
 
 Now Chrome starts when you sign in to Windows. After a restart, someone still has to sign in to Windows before Chrome starts. Until then, Status shows Stopped.
 
@@ -249,7 +254,7 @@ Go to **Settings → Windows Update → Advanced options → Active hours**. Set
 
 ### 20. Keep only one WhatsApp Web tab
 
-WhatsApp Web allows one active tab per browser. If you see "WhatsApp is open in another window", close the other tab or window and click **Use here** in the pinned tab.
+WhatsApp Web allows one active tab per browser. If you see "WhatsApp is open in another window", close the other tab or window and click **Use here** in the pinned tab. A tab left on that screen receives nothing. Status shows it as loading for 30 minutes, then as Stopped.
 
 ### 21. Open the dedicated phone every 2 weeks
 
@@ -261,7 +266,7 @@ Never send, reply or react from the dedicated number, on the phone or on the lap
 
 ### 22. Run the rules over a chat export
 
-What it's for: it runs the rules over a real group's history, on the laptop, so you can spot leads they would miss. Nothing from the export leaves the laptop.
+What it's for: it runs the rules over a real group's history, on the laptop, so you can spot leads they would miss. The tune tool sends nothing anywhere, but see the OneDrive note under "Before you start": OneDrive may still copy the export to the cloud.
 
 1. On a phone that's in the group, open the group, tap **⋮**, then **More → Export chat → Without media**. On an iPhone, tap the group name, then **Export Chat → Without Media**.
 2. Move the file to the laptop, into the `exports` folder inside BotLeads (create the folder if it isn't there). If you got a `.zip` file, unzip it and use the `.txt` file inside.
@@ -339,6 +344,13 @@ The patient has been thoroughly psychoeducated about EASE treatment.
 pls call 9000000006 when free
 ```
 
+**Message F: a lead with no phone (3 labels)**
+```
+Patient Name: Neha Test
+Patient Age: 30
+Remarks (if any): back pain, wants an assessment
+```
+
 **The check.** Do the rows in order. Every post goes in BotLeads Test, unless the row says otherwise. After each post, check the Sheet within 2 minutes. The **Outcome** column of the Log tab shows what happened to each possible lead. Posted dates are shown in India time.
 
 | # | Post this (from your own phone) | You should see |
@@ -351,7 +363,14 @@ pls call 9000000006 when free
 | 6 | Turn off the laptop's Wi-Fi. Post A with the phone changed to `9000000011`. Then turn the Wi-Fi back on. | The row arrives within about 2 minutes of the laptop reconnecting. |
 | 7 | Close Chrome (every window). Post A with the phone changed to `9000000012`. Then reopen Chrome and WhatsApp Web. | The row arrives after catch-up, a few minutes after WhatsApp Web has loaded. |
 | 8 | Within 15 minutes of the row 7 post, edit that message on your phone (press and hold it, then **Edit**). Change `Patient Age:25` to `Patient Age:26`. | The Age in the `9000000012` row changes to 26. The Log shows `lead_updated`. |
+| 9 | Nothing to post. In the Log tab, look at the **Gemini answer** cell of the row 1 post (A). | It holds `"status":"completed"`, so Gemini really read the message. If it starts `Gemini error (`, the row came from the rules alone: see the paragraph below the table. |
+| 10 | In the Apps Script editor, go to **Project Settings → Script Properties**, click **Edit script properties**, rename `GEMINI_API_KEY` to `GEMINI_API_KEY_OFF` and click **Save script properties**. Post B. Then post A with the phone changed to `9000000013`. | B goes to To check marked `AI unavailable`. A's new row reaches Leads through the rules alone: name `Asha Rao (Mother : Meena Rao)`, Gender and City blank. Within 15 minutes the Status tab shows Gemini `Key error`, and **Last error** starts with the time, then `Gemini error (key): GEMINI_API_KEY not set`. |
+| 11 | Rename `GEMINI_API_KEY_OFF` back to `GEMINI_API_KEY` the same way, and save. | Within 30 minutes B's `AI unavailable` row in To check is gone or shows a new reason, B's Log row shows a new Outcome, and the Status tab shows Gemini `OK` again. |
+| 12 | A with the name changed to `Kiran Rao`, the phone left as `9000000001` | No new Leads row. A To check row marked `Same phone, different name`. |
+| 13 | F | A To check row marked `Lead but no phone found` (or `Gemini unsure`, if Gemini couldn't decide). Nothing in Leads. |
+| 14 | A with the phone changed to `9000000014`. Once its Leads row is there, delete the message for everyone on your phone (press and hold it, then **Delete → Delete for everyone**). | The Log gains a row whose Outcome is `deleted`. The `9000000014` Leads row stays: deleted messages are noted in the Log only. |
+| 15 | On your phone, reply to the row 1 post (A): press and hold it, choose **Reply**, and type `ok noted`. | No new Leads row. The Log's row for the reply shows `quotedText` in its **Candidate** cell, holding A's text. |
 
-If row 3 lands in To check marked `AI unavailable`, Gemini isn't answering. Look at the **Gemini** line in the Status tab. If any row doesn't match, tell Claude Code the row number and what you saw. The test messages are fake, so they're fine to share.
+If row 3 lands in To check marked `AI unavailable`, Gemini isn't answering. Look at the **Gemini** and **Last error** lines in the Status tab, and at the post's **Gemini answer** cell in the Log tab, which holds Gemini's reply or the error. If any row doesn't match, tell Claude Code the row number and what you saw. The test messages are fake, so they're fine to share.
 
 When everything matches, delete the test rows from Leads and To check.
