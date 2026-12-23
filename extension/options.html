@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>BotLeads settings</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; max-width: 1000px; color: #222; }
+    label { display: block; margin: 10px 0 4px; font-weight: 600; }
+    input { width: 100%; max-width: 640px; padding: 6px; box-sizing: border-box; }
+    button { margin-top: 12px; padding: 6px 16px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+    th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
+    td.text { white-space: pre-wrap; }
+    .muted { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>BotLeads</h1>
+
+  <h2>Apps Script web app</h2>
+  <form id="config">
+    <label for="url">Web app URL</label>
+    <input id="url" type="url" required placeholder="https://script.google.com/macros/s/.../exec">
+    <label for="secret">Shared secret</label>
+    <input id="secret" type="password" required autocomplete="off">
+    <button type="submit">Save</button> <span id="saved" role="status"></span>
+  </form>
+
+  <h2>Status</h2>
+  <p>Last heartbeat: <span id="heartbeat">none yet</span></p>
+  <p>Waiting to send: <span id="outbox">0</span></p>
+
+  <h2>Near misses</h2>
+  <p class="muted">Messages that almost counted as a lead, from the last 14 days. They stay on this laptop.</p>
+  <table>
+    <thead><tr><th>Date (IST)</th><th>Group</th><th>Message (first 200 characters)</th><th>Reason</th></tr></thead>
+    <tbody id="near-misses"></tbody>
+  </table>
+
+  <script src="options.js"></script>
+</body>
+</html>

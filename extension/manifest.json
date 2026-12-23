@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "BotLeads",
+  "version": "1.0.0",
+  "description": "Reads WhatsApp Web group messages on this laptop and sends possible patient leads to the BotLeads Google Sheet. Read only.",
+  "permissions": ["storage", "alarms", "unlimitedStorage"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
+  ],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["wppconnect-wa.js", "page.js"],
+      "world": "MAIN",
+      "run_at": "document_end"
+    },
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "options_page": "options.html"
+}
