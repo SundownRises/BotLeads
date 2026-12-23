@@ -10,10 +10,10 @@ const OFFLINE_RE = /^\s*(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})\s*$/;
 
 const IST = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 
-/** The time in IST as `DD Mon, HH:MM`, e.g. '23 Dec, 10:45'. */
+/** The time in IST as `DD Mon, HH:MM`, e.g. '23 Dec, 10:45'. The month is always 3 letters (en-GB says 'Sept'). */
 export function formatIst(d: Date): string {
   const p = istParts(d);
-  return `${p.day} ${p.month}, ${p.hour}:${p.minute}`;
+  return `${p.day} ${p.month.slice(0, 3)}, ${p.hour}:${p.minute}`;
 }
 
 /**
@@ -48,12 +48,14 @@ export function isInOfflineHours(now: Date, spec: string): boolean {
 }
 
 /**
- * One email each time the status changes from the last one emailed. A Stopped status inside the
- * offline hours counts as no change. The body holds no patient details.
+ * One email each time the status changes from the last one emailed. Inside the offline hours no
+ * stop or back email goes out: turning Stopped, or Working again after Stopped, counts as no
+ * change (the back email goes on the first run after them). The body holds no patient details.
  */
 export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now: Date; offlineHours: string; lastCheckIn: string; sheetUrl: string }):
   { send: false } | { send: true; subject: string; body: string; emailedStatus: StatusName } {
-  if (i.next === 'Stopped' && isInOfflineHours(i.now, i.offlineHours)) return { send: false };
+  const stopOrBack = i.next === 'Stopped' || (i.next === 'Working' && i.lastEmailed === 'Stopped');
+  if (stopOrBack && isInOfflineHours(i.now, i.offlineHours)) return { send: false };
   if (i.next === i.lastEmailed) return { send: false };
   const subject = i.next === 'Working' ? 'BotLeads is working again' : `BotLeads needs attention: ${i.next}`;
   const body = `BotLeads status: ${i.next}\nLast check-in: ${i.lastCheckIn} (IST)\nSheet: ${i.sheetUrl}`;

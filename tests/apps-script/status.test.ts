@@ -22,6 +22,9 @@ describe('apps-script/status formatIst', () => {
   it('shows IST midnight as 00:00 of the next day', () => {
     expect(formatIst(new Date('2026-12-23T18:30:00Z'))).toBe('24 Dec, 00:00');
   });
+  it('writes every month in three letters, September too', () => {   // Ruling 22
+    expect(formatIst(new Date('2026-09-10T05:15:00Z'))).toBe('10 Sep, 10:45');
+  });
 });
 
 describe('apps-script/status computeStatus', () => {
@@ -77,6 +80,17 @@ describe('apps-script/status decideEmail', () => {
   it('emails Broken and Wrong WhatsApp account during the offline hours', () => {
     expect(decideEmail({ ...common, next: 'Broken – needs update', lastEmailed: 'Working', offlineHours: '22:00–08:00' })).toMatchObject({ send: true, subject: 'BotLeads needs attention: Broken – needs update' });
     expect(decideEmail({ ...common, next: 'Wrong WhatsApp account', lastEmailed: 'Working', offlineHours: '22:00–08:00' })).toMatchObject({ send: true, subject: 'BotLeads needs attention: Wrong WhatsApp account' });
+  });
+  describe('back to Working (Ruling 21)', () => {   // common.now is 23:30 IST
+    it('waits until the offline hours end when it was Stopped', () => {
+      expect(decideEmail({ ...common, next: 'Working', lastEmailed: 'Stopped', offlineHours: '22:00–08:00' })).toEqual({ send: false });
+    });
+    it('emails at once when it was Stopped and the offline hours are over', () => {
+      expect(decideEmail({ ...common, next: 'Working', lastEmailed: 'Stopped', offlineHours: '09:00-17:00' })).toMatchObject({ send: true, subject: 'BotLeads is working again', emailedStatus: 'Working' });
+    });
+    it('emails during the offline hours when it was Logged out', () => {
+      expect(decideEmail({ ...common, next: 'Working', lastEmailed: 'Logged out', offlineHours: '22:00–08:00' })).toMatchObject({ send: true, subject: 'BotLeads is working again', emailedStatus: 'Working' });
+    });
   });
   it('emails when it moves from one red status to another', () => {
     expect(decideEmail({ ...common, next: 'Logged out', lastEmailed: 'Stopped', offlineHours: '' })).toMatchObject({ send: true, emailedStatus: 'Logged out' });

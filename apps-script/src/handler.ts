@@ -130,7 +130,8 @@ function ruleSummary(c: Candidate, leadWords: string[]): string {
   return `rule: ${r.rule ?? 'none'}; labels: ${list(c.labelsFound)}; words: ${list(r.leadWordsFound)}`;
 }
 
-function recordError(e: unknown, store: SheetStore): void {
+/** Puts the error's message in `state.lastError`. Never throws. */
+export function recordError(e: unknown, store: SheetStore): void {
   try {
     store.writeState({ ...store.readState(), lastError: e instanceof Error ? e.message : String(e) });
   } catch {

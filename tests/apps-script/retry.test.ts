@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest, type HandlerDeps } from '../../apps-script/src/handler';
 import { retryUnavailable } from '../../apps-script/src/retry';
 import type { FakeStore } from './fake-store';
-import { candidateOf, makeDeps, req, type GeminiSpy } from './helpers';
+import { candidateOf, leadVerdict, makeDeps, req, type GeminiSpy } from './helpers';
 
 // 3 labels: below the 5 the rules-only fallback needs, so a Gemini failure sends it to To check as AI unavailable.
 const formatted3Labels = candidateOf('Patient Name: Asha Rao\nPatient Age: 25\nPatient Contact: 9000000001', [], 'm5');
@@ -42,6 +42,31 @@ describe('apps-script/retry', () => {
     expect(gemini).toHaveBeenCalledTimes(1);
     expect(store.log.map(e => [e.messageKey, e.outcome])).toEqual([['m5|0', 'not_lead'], ['m6|0', 'to_check:ai_unavailable']]);
     expect(store.toCheck.map(r => r.ref)).toEqual(['m6|0']);
+  });
+  describe('an item that throws (Ruling 20)', () => {
+    beforeEach(() => {
+      gemini.mockReturnValue({ ok: false, error: 'limit', raw: '' });
+      handleRequest(req(formatted3Labels), deps);
+      handleRequest(req({ ...formatted3Labels, messageKey: 'm6|0', messageId: 'm6' }), deps);
+      gemini.mockReturnValue(leadVerdict({}));
+    });
+    const expectFirstLeftAndSecondResolved = () => {
+      expect(store.log.map(e => [e.messageKey, e.outcome])).toEqual([['m5|0', 'to_check:ai_unavailable'], ['m6|0', 'lead_added']]);
+      expect(store.toCheck.map(r => [r.ref, r.why])).toEqual([['m5|0', 'AI unavailable']]);
+      expect(store.leads).toHaveLength(1);
+    };
+    it('records a Sheet error, leaves that item and retries the next', () => {
+      vi.spyOn(store, 'leadsSince').mockImplementationOnce(() => { throw new Error('Sheet is busy'); });
+      expect(retryUnavailable(deps, 10)).toBe(1);
+      expect(store.state.lastError).toBe('Sheet is busy');
+      expectFirstLeftAndSecondResolved();
+    });
+    it('records an unreadable candidate, leaves that item and retries the next', () => {
+      store.log[0].candidateJson = '{"messageKey": "m5|0"';   // cut short
+      expect(retryUnavailable(deps, 10)).toBe(1);
+      expect(store.state.lastError).toMatch(/JSON/);
+      expectFirstLeftAndSecondResolved();
+    });
   });
   it('does nothing when no item is waiting', () => {
     expect(retryUnavailable(deps, 10)).toBe(0);
