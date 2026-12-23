@@ -2,7 +2,9 @@
 
 import type { LeadRow, LogEntry, ServiceState, Settings, SheetStore, StatusView, StoredLead, ToCheckRow } from '../../apps-script/src/store';
 
-export const DEFAULT_STATE: ServiceState = { lastHeartbeatAt: null, lastState: null, lastReadyAt: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '' };
+export const DEFAULT_STATE: ServiceState = {
+  lastHeartbeatAt: null, lastState: null, lastReadyAt: null, loadingSince: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '', lastErrorAt: null,
+};
 
 // The date in IST, as YYYY-MM-DD.
 const istDay = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });

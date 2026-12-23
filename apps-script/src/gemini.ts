@@ -3,12 +3,20 @@
 
 export interface GeminiLead { patientName: string | null; age: number | null; gender: 'Male' | 'Female' | null; condition: string | null; city: string | null; patientPhoneRef: string | null }
 export interface GeminiVerdict { verdict: 'lead' | 'not_lead' | 'unsure'; reason: string; leads: GeminiLead[] }
-export type GeminiOutcome = { ok: true; verdict: GeminiVerdict; raw: string } | { ok: false; error: 'limit' | 'key' | 'unavailable'; raw: string };
+/**
+ * Gemini's answer, or why there is none. A failure's `detail` is a short reason for the Status
+ * tab's Last error, such as 'HTTP 404: models/x is not found'. A `timeout` is the request itself
+ * timing out, which the Status tab doesn't report.
+ */
+export type GeminiOutcome =
+  | { ok: true; verdict: GeminiVerdict; raw: string }
+  | { ok: false; error: GeminiError; raw: string; detail?: string };
 export interface GeminiRequestInput { model: string; message: string; quoted: string | null }
 
-type GeminiError = 'limit' | 'key' | 'unavailable';
+export type GeminiError = 'limit' | 'key' | 'unavailable' | 'timeout';
 
 const RAW_LIMIT = 5000;
+const DETAIL_MESSAGE_MAX = 200;
 const VERDICTS: readonly GeminiVerdict['verdict'][] = ['lead', 'not_lead', 'unsure'];
 const KEY_INVALID_RE = /API key not valid|API_KEY_INVALID/;
 
@@ -69,20 +77,32 @@ export function buildGeminiRequest(input: GeminiRequestInput): object {
  * - Anything else that isn't a completed interaction carrying a well-formed verdict is `unavailable`.
  * Lead fields are normalised: blank or missing becomes null, age is the first integer if 0-120,
  * gender is m/male or f/female, and the phone ref must look like PHONEn.
- * `raw` is the body, cut to 5,000 characters.
+ * `raw` is the body, cut to 5,000 characters. A failure's detail is the HTTP status and the API's
+ * error message, cut to 200 characters, or says a 2xx answer had no readable verdict.
  */
 export function parseGeminiHttp(status: number, bodyText: string): GeminiOutcome {
   const raw = bodyText.slice(0, RAW_LIMIT);
-  const fail = (error: GeminiError): GeminiOutcome => ({ ok: false, error, raw });
+  const body = parseJson(bodyText);
+  const httpFail = (error: GeminiError): GeminiOutcome => {
+    const message = apiErrorMessage(body);
+    return { ok: false, error, raw, detail: `HTTP ${status}${message === null ? '' : `: ${message.slice(0, DETAIL_MESSAGE_MAX)}`}` };
+  };
 
-  if (status === 429) return fail('limit');
-  if (status === 401 || status === 403) return fail('key');
-  if (status === 400 && KEY_INVALID_RE.test(bodyText)) return fail('key');
-  if (status < 200 || status >= 300) return fail('unavailable');
+  if (status === 429) return httpFail('limit');
+  if (status === 401 || status === 403) return httpFail('key');
+  if (status === 400 && KEY_INVALID_RE.test(bodyText)) return httpFail('key');
+  if (status < 200 || status >= 300) return httpFail('unavailable');
 
-  const text = modelText(parseJson(bodyText));
+  const text = modelText(body);
   const verdict = text === null ? null : readVerdict(parseJson(text));
-  return verdict === null ? fail('unavailable') : { ok: true, verdict, raw };
+  return verdict === null ? { ok: false, error: 'unavailable', raw, detail: `no readable verdict (HTTP ${status})` } : { ok: true, verdict, raw };
+}
+
+// The message of a Google API error body, `{"error":{"message":"..."}}`, or null.
+function apiErrorMessage(body: unknown): string | null {
+  const error = isRecord(body) ? body.error : undefined;
+  const message = isRecord(error) ? error.message : undefined;
+  return typeof message === 'string' && message.trim() !== '' ? message.trim() : null;
 }
 
 // The text of the first `model_output` step's first `text` item, if the interaction completed.

@@ -83,6 +83,15 @@ describe('apps-script/retry', () => {
       expectFirstLeftAndSecondResolved();
     });
   });
+  it('starts no new item once the time budget is spent, counting from its first call to now()', () => {   // Ruling 72
+    gemini.mockReturnValue({ ok: false, error: 'limit', raw: '' });
+    for (const id of ['m6', 'm7', 'm8']) handleRequest(req({ ...formatted3Labels, messageKey: `${id}|0`, messageId: id }), deps);
+    let t = 0;
+    gemini.mockClear();
+    gemini.mockImplementation(() => { t += 30_000; return leadVerdict({}); });
+    expect(retryUnavailable({ ...deps, now: () => new Date(t) }, 10, 60_000)).toBe(2);   // started at 0 s and 30 s; at 60 s the budget is spent
+    expect(store.log.map(e => e.outcome)).toEqual(['lead_added', 'repeat_skipped', 'to_check:ai_unavailable']);
+  });
   it('does nothing when no item is waiting', () => {
     expect(retryUnavailable(deps, 10)).toBe(0);
     expect(gemini).not.toHaveBeenCalled();

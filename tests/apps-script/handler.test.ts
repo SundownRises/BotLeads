@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GeminiOutcome } from '../../apps-script/src/gemini';
 import { handleRequest, processCandidate, type HandlerDeps } from '../../apps-script/src/handler';
 import { DEFAULT_LEAD_WORDS } from '../../shared/types';
 import type { FakeStore } from './fake-store';
@@ -130,10 +131,44 @@ describe('apps-script/handler candidates', () => {
     handleRequest(req(formatted), deps);
     expect(store.state.geminiState).toBe('OK');
   });
-  it('returns server_error and records the error when the Sheet fails', () => {
+  it('returns server_error and records the error, with its time, when the Sheet fails', () => {
     vi.spyOn(store, 'appendLead').mockImplementation(() => { throw new Error('Sheet is busy'); });
     expect(handleRequest(req(formatted), deps)).toEqual({ ok: false, error: 'server_error' });
-    expect(store.state.lastError).toBe('Sheet is busy');
+    expect(store.state).toMatchObject({ lastError: 'Sheet is busy', lastErrorAt: NOW.toISOString() });
+  });
+  it('puts the quoted text after the reply in the To check row (Ruling 72)', () => {
+    gemini.mockReturnValue({ ok: true, raw: '', verdict: { verdict: 'unsure', reason: '', leads: [] } });
+    handleRequest(req({ ...offFormat, quotedText: 'Patient Contact: 9000000005' }), deps);
+    expect(store.toCheck[0].original).toBe(`${offFormat.text}\n\n[Quoted]\nPatient Contact: 9000000005`);
+  });
+});
+
+describe('apps-script/handler Gemini failures in Status (Ruling 64)', () => {
+  it.each<[string, GeminiOutcome, string]>([
+    ['a retired model', { ok: false, error: 'unavailable', raw: '{"error":{"code":404}}', detail: 'HTTP 404: models/gemini-x is not found' }, 'Gemini error (unavailable): HTTP 404: models/gemini-x is not found'],
+    ['an answer without a verdict', { ok: false, error: 'unavailable', raw: 'x', detail: 'no readable verdict (HTTP 200)' }, 'Gemini error (unavailable): no readable verdict (HTTP 200)'],
+    ['the limit', { ok: false, error: 'limit', raw: 'quota', detail: 'HTTP 429' }, 'Gemini error (limit): HTTP 429'],
+    ['a key error without a detail', { ok: false, error: 'key', raw: 'denied' }, 'Gemini error (key): denied'],
+  ])('writes a dated Last error for %s', (_name, outcome, text) => {
+    gemini.mockReturnValue(outcome);
+    handleRequest(req(offFormat), deps);
+    expect(store.state).toMatchObject({ lastError: text, lastErrorAt: NOW.toISOString() });
+  });
+  it('keeps the Gemini state OK for an outage, so the spec texts stay as they are', () => {
+    gemini.mockReturnValue({ ok: false, error: 'unavailable', raw: '', detail: 'HTTP 503' });
+    handleRequest(req(offFormat), deps);
+    expect(store.state.geminiState).toBe('OK');
+  });
+  it('writes nothing for a plain timeout', () => {
+    gemini.mockReturnValue({ ok: false, error: 'timeout', raw: 'Timeout: https://generativelanguage.googleapis.com', detail: 'Timeout: https://generativelanguage.googleapis.com' });
+    expect(handleRequest(req(offFormat), deps)).toEqual({ ok: true, outcome: 'to_check:ai_unavailable' });
+    expect(store.state).toMatchObject({ geminiState: 'OK', lastError: '', lastErrorAt: null });
+    expect(store.log[0].geminiRaw).toBe('Gemini error (timeout): Timeout: https://generativelanguage.googleapis.com');
+  });
+  it('leaves the last error alone when Gemini answers', () => {
+    store.state = { ...store.state, lastError: 'Gemini error (limit): HTTP 429', lastErrorAt: '2026-12-23T04:00:00.000Z' };
+    handleRequest(req(formatted), deps);
+    expect(store.state).toMatchObject({ geminiState: 'OK', lastError: 'Gemini error (limit): HTTP 429', lastErrorAt: '2026-12-23T04:00:00.000Z' });
   });
 });
 
@@ -162,14 +197,16 @@ describe('apps-script/handler retries', () => {
     expect(store.toCheck[0]).toMatchObject({ group: 'Referrals A', original: offFormat.text });
     expect(store.log[0].outcome).toBe('to_check:gemini_unsure');
   });
-  it('a retry Gemini still fails changes nothing', () => {
+  it('a retry Gemini still fails leaves the Log and To check alone, and records the Gemini state and error', () => {   // Ruling 64
     gemini.mockReturnValueOnce({ ok: false, error: 'limit', raw: '' });
     handleRequest(req(offFormat), deps);
-    const before = { log: structuredClone(store.log), toCheck: structuredClone(store.toCheck), state: { ...store.state } };
-    gemini.mockReturnValue({ ok: false, error: 'key', raw: 'denied' });
+    const before = { log: structuredClone(store.log), toCheck: structuredClone(store.toCheck) };
+    const later = new Date(NOW.getTime() + 15 * 60_000);
+    gemini.mockReturnValue({ ok: false, error: 'key', raw: 'denied', detail: 'HTTP 403' });
 
-    expect(processCandidate(offFormat, deps, { isRetry: true })).toBe('to_check:ai_unavailable');
-    expect({ log: store.log, toCheck: store.toCheck, state: store.state }).toEqual(before);
+    expect(processCandidate(offFormat, { ...deps, now: () => later }, { isRetry: true })).toBe('to_check:ai_unavailable');
+    expect({ log: store.log, toCheck: store.toCheck }).toEqual(before);
+    expect(store.state).toMatchObject({ geminiState: 'key', lastError: 'Gemini error (key): HTTP 403', lastErrorAt: later.toISOString() });
   });
 });
 
@@ -201,6 +238,27 @@ describe('apps-script/handler requests', () => {
     store.state.lastReadyAt = '2026-12-23T04:00:00.000Z';
     handleRequest(heartbeat('logged_out'), deps);
     expect(store.state).toMatchObject({ lastState: 'logged_out', lastHeartbeatAt: NOW.toISOString(), lastReadyAt: '2026-12-23T04:00:00.000Z' });
+  });
+  it('heartbeat notes when an unbroken run of loading check-ins began, and clears it on any other state (Ruling 60)', () => {
+    let t = NOW;
+    const clocked = { ...deps, now: () => t };
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    handleRequest(heartbeat('loading'), clocked);
+    expect(store.state.loadingSince).toBe(NOW.toISOString());
+    t = at(15);
+    handleRequest(heartbeat('loading'), clocked);
+    expect(store.state.loadingSince).toBe(NOW.toISOString());
+    t = at(30);
+    handleRequest(heartbeat('ready'), clocked);
+    expect(store.state.loadingSince).toBeNull();
+    t = at(45);
+    handleRequest(heartbeat('loading'), clocked);
+    expect(store.state.loadingSince).toBe(at(45).toISOString());
+    for (const other of ['logged_out', 'error', 'wrong_account']) {
+      store.state.loadingSince = NOW.toISOString();
+      handleRequest(heartbeat(other), clocked);
+      expect(store.state.loadingSince).toBeNull();
+    }
   });
   it('a repeated revoke is logged once', () => {
     expect(handleRequest({ secret: 's', type: 'revoke', messageId: 'm1' }, deps)).toEqual({ ok: true, outcome: 'deleted' });

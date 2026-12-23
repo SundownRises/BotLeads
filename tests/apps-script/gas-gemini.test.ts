@@ -33,15 +33,21 @@ describe('apps-script/gas-gemini askGemini', () => {
   });
   it('passes an error status to the parser: 429 is limit', () => {
     stubApps('fake-key-1', () => reply(429, 'quota'));
-    expect(askGemini(input)).toEqual({ ok: false, error: 'limit', raw: 'quota' });
+    expect(askGemini(input)).toEqual({ ok: false, error: 'limit', raw: 'quota', detail: 'HTTP 429' });
   });
   it.each([[null], ['']])('is a key error, without calling Gemini, when GEMINI_API_KEY is %o', key => {
     const fetch = stubApps(key, () => reply(200, completed));
-    expect(askGemini(input)).toEqual({ ok: false, error: 'key', raw: 'GEMINI_API_KEY not set' });
+    expect(askGemini(input)).toEqual({ ok: false, error: 'key', raw: 'GEMINI_API_KEY not set', detail: 'GEMINI_API_KEY not set' });
     expect(fetch).not.toHaveBeenCalled();
   });
   it('is unavailable when the fetch throws', () => {
     stubApps('fake-key-1', () => { throw new Error('Address unavailable: generativelanguage.googleapis.com'); });
-    expect(askGemini(input)).toEqual({ ok: false, error: 'unavailable', raw: 'Address unavailable: generativelanguage.googleapis.com' });
+    expect(askGemini(input)).toEqual({
+      ok: false, error: 'unavailable', raw: 'Address unavailable: generativelanguage.googleapis.com', detail: 'Address unavailable: generativelanguage.googleapis.com',
+    });
+  });
+  it.each([['Timeout: https://generativelanguage.googleapis.com/v1beta/interactions'], ['Request timed out']])('is a timeout when the fetch throws %o', message => {
+    stubApps('fake-key-1', () => { throw new Error(message); });
+    expect(askGemini(input)).toEqual({ ok: false, error: 'timeout', raw: message, detail: message });
   });
 });

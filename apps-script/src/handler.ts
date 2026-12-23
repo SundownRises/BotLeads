@@ -16,19 +16,32 @@ const AI_UNAVAILABLE = outcomeOf([{ kind: 'to_check', why: 'AI unavailable' }]);
 const EXT_STATES: readonly ExtState[] = ['ready', 'logged_out', 'loading', 'error', 'wrong_account'];
 const LABEL_KEYS: readonly LabelKey[] = ['patient_name', 'patient_age', 'patient_contact', 'referred_by', 'price_per_session', 'remarks'];
 const PHONE_RE = /^\d{10}$/;
+const ERROR_DETAIL_MAX = 300;
+
+/**
+ * The request in a body, if it is well formed and carries the secret: a body of the wrong shape
+ * is `bad_request`; then a wrong secret, or none set on the server (''), is `bad_secret`. Touches
+ * nothing, so doPost runs it before waiting for the script lock.
+ */
+export function checkRequest(body: unknown, secret: string): { ok: true; req: ExtRequest } | Extract<ExtResponse, { ok: false }> {
+  const req = readRequest(body);
+  if (req === null) return { ok: false, error: 'bad_request' };
+  if (secret === '' || req.secret !== secret) return { ok: false, error: 'bad_secret' };
+  return { ok: true, req };
+}
 
 /**
  * Answers one request body. Never throws.
- * - A body of the wrong shape is `bad_request`; then a wrong secret, or none set on the server, is `bad_secret`.
+ * - The body is checked first (checkRequest).
  * - heartbeat: saves the extension's state and returns the dedicated number and lead words.
  * - candidate: a message key already in the Log is `already_seen`; anything else is processed.
  * - revoke: logs the deletion once and leaves Leads alone.
  * - A failure while handling it is `server_error`, and its message goes to `state.lastError`.
  */
 export function handleRequest(body: unknown, deps: HandlerDeps): ExtResponse {
-  const req = readRequest(body);
-  if (req === null) return { ok: false, error: 'bad_request' };
-  if (deps.secret === '' || req.secret !== deps.secret) return { ok: false, error: 'bad_secret' };
+  const checked = checkRequest(body, deps.secret);
+  if (!checked.ok) return checked;
+  const { req } = checked;
 
   try {
     switch (req.type) {
@@ -39,15 +52,16 @@ export function handleRequest(body: unknown, deps: HandlerDeps): ExtResponse {
       case 'revoke': return revoke(req.messageId, deps);
     }
   } catch (e) {
-    recordError(e, deps.store);
+    recordError(e, deps.store, deps.now());
     return { ok: false, error: 'server_error' };
   }
 }
 
 /**
  * Masks the phones, asks Gemini, routes the answer, writes it to the Sheet and logs it. Returns the outcome.
+ * Gemini's answer or failure goes to the state first (saveGemini), retries included.
  * A retry (of an `AI unavailable` item) that Gemini still fails returns `to_check:ai_unavailable` and
- * changes nothing. A retry Gemini answers replaces the item's To check row and updates its Log entry.
+ * leaves the Sheet alone. A retry Gemini answers replaces the item's To check row and updates its Log entry.
  */
 export function processCandidate(c: Candidate, deps: HandlerDeps, opts: { isRetry: boolean }): string {
   const { store } = deps;
@@ -56,8 +70,8 @@ export function processCandidate(c: Candidate, deps: HandlerDeps, opts: { isRetr
 
   const { masked, map } = maskPhones([c.text, c.quotedText ?? '']);
   const gemini = deps.askGemini({ model: settings.geminiModel, message: masked[0], quoted: c.quotedText === null ? null : masked[1] });
+  saveGemini(gemini, store, now);
   if (opts.isRetry && !gemini.ok) return AI_UNAVAILABLE;
-  saveGeminiState(gemini, store);
 
   const recentLeads = store.leadsSince(new Date(now.getTime() - REPEAT_WINDOW_MS));
   const previousLeads = c.isEdit ? store.leadsForMessage(c.messageId) : [];
@@ -90,10 +104,15 @@ export function processCandidate(c: Candidate, deps: HandlerDeps, opts: { isRetr
   return outcome;
 }
 
+// loadingSince is set by the first loading check-in after any other state, and cleared by any other state.
 function heartbeat(state: ExtState, deps: HandlerDeps): ExtResponse {
   const at = deps.now().toISOString();
   const s = deps.store.readState();
-  deps.store.writeState({ ...s, lastHeartbeatAt: at, lastState: state, lastReadyAt: state === 'ready' ? at : s.lastReadyAt });
+  const stillLoading = state === 'loading' && s.lastState === 'loading' && s.loadingSince !== null;
+  deps.store.writeState({
+    ...s, lastHeartbeatAt: at, lastState: state, lastReadyAt: state === 'ready' ? at : s.lastReadyAt,
+    loadingSince: state !== 'loading' ? null : stillLoading ? s.loadingSince : at,
+  });
   const { dedicatedNumber, leadWords } = deps.store.readSettings();
   return { ok: true, settings: { dedicatedNumber, leadWords } };
 }
@@ -110,12 +129,27 @@ function revoke(messageId: string, deps: HandlerDeps): ExtResponse {
   return { ok: true, outcome: 'deleted' };
 }
 
-// OK when Gemini answered; `limit` or `key` when it said so. An outage says nothing about either.
-function saveGeminiState(gemini: GeminiOutcome, store: SheetStore): void {
-  const geminiState = gemini.ok ? 'OK' : gemini.error;
-  if (geminiState === 'unavailable') return;
+/**
+ * What Gemini's answer says about it, in the state. The Gemini state is OK when it answered, and
+ * `limit` or `key` when it said so; an outage or a timeout says nothing about either. Every failure
+ * except a plain timeout is also the dated Last error (Ruling 64), so a retired model or a server
+ * error shows in Status even while the Gemini state reads OK.
+ */
+function saveGemini(gemini: GeminiOutcome, store: SheetStore, now: Date): void {
   const s = store.readState();
-  if (s.geminiState !== geminiState) store.writeState({ ...s, geminiState });
+  const next = { ...s };
+  if (gemini.ok) next.geminiState = 'OK';
+  else {
+    if (gemini.error === 'limit' || gemini.error === 'key') next.geminiState = gemini.error;
+    if (gemini.error !== 'timeout') Object.assign(next, { lastError: geminiErrorText(gemini), lastErrorAt: now.toISOString() });
+  }
+  if (next.geminiState !== s.geminiState || next.lastError !== s.lastError || next.lastErrorAt !== s.lastErrorAt) store.writeState(next);
+}
+
+// 'Gemini error (<kind>): <detail>', like the Log's Gemini answer. Without a detail, the start of the raw answer.
+function geminiErrorText(g: Extract<GeminiOutcome, { ok: false }>): string {
+  const detail = (g.detail ?? g.raw).slice(0, ERROR_DETAIL_MAX);
+  return `Gemini error (${g.error})${detail === '' ? '' : `: ${detail}`}`;
 }
 
 // The Leads rows, in order.
@@ -127,10 +161,13 @@ function writeLeads(actions: Action[], store: SheetStore): void {
 }
 
 // The message's To check row, or null if nothing goes there. At most one: rows are keyed by Ref
-// (the message key), so a message's first reason is the one shown.
+// (the message key), so a message's first reason is the one shown. A reply's quoted text follows
+// it, so the person checking sees what it answered.
 function toCheckRow(actions: Action[], c: Candidate): ToCheckRow | null {
   const check = actions.find((a): a is Extract<Action, { kind: 'to_check' }> => a.kind === 'to_check');
-  return check === undefined ? null : { postedAt: new Date(c.postedAt), group: c.group, why: check.why, original: c.text, ref: c.messageKey };
+  if (check === undefined) return null;
+  const original = c.quotedText ? `${c.text}\n\n[Quoted]\n${c.quotedText}` : c.text;
+  return { postedAt: new Date(c.postedAt), group: c.group, why: check.why, original, ref: c.messageKey };
 }
 
 // What the rules found, for the Log. The candidate doesn't carry the rule or the lead words,
@@ -141,10 +178,10 @@ function ruleSummary(c: Candidate, leadWords: string[]): string {
   return `rule: ${r.rule ?? 'none'}; labels: ${list(c.labelsFound)}; words: ${list(r.leadWordsFound)}`;
 }
 
-/** Puts the error's message in `state.lastError`. Never throws. */
-export function recordError(e: unknown, store: SheetStore): void {
+/** Puts the error's message in `state.lastError`, and `now` in `state.lastErrorAt`. Never throws. */
+export function recordError(e: unknown, store: SheetStore, now: Date): void {
   try {
-    store.writeState({ ...store.readState(), lastError: e instanceof Error ? e.message : String(e) });
+    store.writeState({ ...store.readState(), lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now.toISOString() });
   } catch {
     // The store itself is failing; the response still says server_error.
   }

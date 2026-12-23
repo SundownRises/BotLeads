@@ -5,6 +5,8 @@
 import type { ServiceState, StatusName, StatusView } from './store';
 
 const STOPPED_AFTER_MS = 60 * 60 * 1000;
+const LOADING_LIMIT_MS = 30 * 60 * 1000;
+const ERROR_SHOWN_MS = 24 * 60 * 60 * 1000;
 const GEMINI_TEXT: Record<ServiceState['geminiState'], string> = { OK: 'OK', limit: 'Limit reached - using rules only', key: 'Key error' };
 const OFFLINE_RE = /^\s*(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})\s*$/;
 
@@ -18,13 +20,14 @@ export function formatIst(d: Date): string {
 
 /**
  * Stopped when there's no check-in, or the last is more than 60 minutes old. Otherwise the
- * extension's state: `loading` counts as Working only if it was ready in the last 60 minutes.
+ * extension's state: `loading` (WhatsApp Web still syncing, say after a night off) counts as
+ * Working until it has lasted 30 minutes without a break, then as Stopped (Ruling 60).
  */
 export function computeStatus(s: ServiceState, now: Date): StatusName {
-  if (!isWithinHour(s.lastHeartbeatAt, now)) return 'Stopped';
+  if (!isWithin(s.lastHeartbeatAt, now, STOPPED_AFTER_MS)) return 'Stopped';
   switch (s.lastState) {
     case 'ready': return 'Working';
-    case 'loading': return isWithinHour(s.lastReadyAt, now) ? 'Working' : 'Stopped';
+    case 'loading': return s.loadingSince === null || isWithin(s.loadingSince, now, LOADING_LIMIT_MS) ? 'Working' : 'Stopped';
     case 'logged_out': return 'Logged out';
     case 'error': return 'Broken – needs update';
     case 'wrong_account': return 'Wrong WhatsApp account';
@@ -49,15 +52,20 @@ export function isInOfflineHours(now: Date, spec: string): boolean {
 
 /**
  * One email when the status turns red after the last email said Working, and one when it is
- * Working again; none while it stays red, from one red status to another. Inside the offline
+ * Working again. While it stays red, only a move from Stopped to Logged out, Broken or Wrong
+ * account emails again, once, for the new status (Ruling 68): the Stopped advice doesn't fix
+ * those. Other moves between red statuses send nothing, and a status is never emailed twice
+ * in a row. No Stopped email goes out before the first check-in (Ruling 65). Inside the offline
  * hours no stop or back email goes out: turning Stopped, or Working again after Stopped, counts
  * as no change (the back email goes on the first run after them). The body holds no patient details.
  */
-export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now: Date; offlineHours: string; lastCheckIn: string; sheetUrl: string }):
+export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now: Date; offlineHours: string; lastCheckIn: string; sheetUrl: string; everCheckedIn: boolean }):
   { send: false } | { send: true; subject: string; body: string; emailedStatus: StatusName } {
-  const turnsRed = i.lastEmailed === 'Working' && i.next !== 'Working';
-  const turnsWorking = i.lastEmailed !== 'Working' && i.next === 'Working';
+  const red = i.next !== 'Working';
+  const turnsRed = red && (i.lastEmailed === 'Working' || (i.lastEmailed === 'Stopped' && i.next !== 'Stopped'));
+  const turnsWorking = i.lastEmailed !== 'Working' && !red;
   if (!turnsRed && !turnsWorking) return { send: false };
+  if (turnsRed && i.next === 'Stopped' && !i.everCheckedIn) return { send: false };
   const stopOrBack = turnsRed ? i.next === 'Stopped' : i.lastEmailed === 'Stopped';
   if (stopOrBack && isInOfflineHours(i.now, i.offlineHours)) return { send: false };
   const subject = i.next === 'Working' ? 'BotLeads is working again' : `BotLeads needs attention: ${i.next}`;
@@ -65,7 +73,10 @@ export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now:
   return { send: true, subject, body, emailedStatus: i.next };
 }
 
-/** The Status tab's values. A missing check-in or error shows as '—'. */
+/**
+ * The Status tab's values. A missing check-in shows as '—'. The last error shows as
+ * `DD Mon, HH:MM — <message>` in IST for 24 hours, then as '—'; so does one with no readable time.
+ */
 export function buildStatusView(s: ServiceState, now: Date, counts: { leads: number; toCheck: number }): StatusView {
   return {
     status: computeStatus(s, now),
@@ -73,8 +84,13 @@ export function buildStatusView(s: ServiceState, now: Date, counts: { leads: num
     leadsToday: counts.leads,
     toCheckToday: counts.toCheck,
     gemini: GEMINI_TEXT[s.geminiState],
-    lastError: s.lastError === '' ? '—' : s.lastError,
+    lastError: lastErrorText(s, now),
   };
+}
+
+function lastErrorText(s: ServiceState, now: Date): string {
+  if (s.lastError === '' || s.lastErrorAt === null || !isWithin(s.lastErrorAt, now, ERROR_SHOWN_MS)) return '—';
+  return `${formatIst(new Date(s.lastErrorAt))} — ${s.lastError}`;
 }
 
 function istParts(d: Date): Record<'day' | 'month' | 'hour' | 'minute', string> {
@@ -83,11 +99,11 @@ function istParts(d: Date): Record<'day' | 'month' | 'hour' | 'minute', string> 
   return { day: parts.day, month: parts.month, hour: parts.hour, minute: parts.minute };
 }
 
-// At most 60 minutes before `now`. Missing or unreadable times aren't.
-function isWithinHour(iso: string | null, now: Date): boolean {
+// At most `ms` before `now`. Missing or unreadable times aren't.
+function isWithin(iso: string | null, now: Date, ms: number): boolean {
   if (iso === null) return false;
   const age = now.getTime() - Date.parse(iso);
-  return age <= STOPPED_AFTER_MS;
+  return age <= ms;
 }
 
 function minuteOfDay(hh: string, mm: string): number | null {

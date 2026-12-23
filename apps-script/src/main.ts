@@ -5,10 +5,9 @@
 import type { ExtResponse } from '../../shared/types';
 import { askGemini } from './gas-gemini';
 import { GasStore, setUpTabs } from './gas-store';
-import { handleRequest, recordError, type HandlerDeps } from './handler';
+import { checkRequest, handleRequest, recordError, type HandlerDeps } from './handler';
 import { retryUnavailable } from './retry';
 import { buildStatusView, computeStatus, decideEmail, formatIst } from './status';
-import type { SheetStore } from './store';
 
 const LOCK_WAIT_MS = 30000;
 const RETRY_LIMIT = 10;
@@ -24,7 +23,7 @@ export interface TimerDeps extends HandlerDeps { sendEmail(to: string, subject: 
 export function doPost(e: GoogleAppsScript.Events.DoPost): GoogleAppsScript.Content.TextOutput {
   let res = SERVER_ERROR;
   try {
-    res = answerPost(e?.postData?.contents, LockService.getScriptLock(), flushSheet, () => liveDeps(SpreadsheetApp.getActiveSpreadsheet()));
+    res = answerPost(e?.postData?.contents, sharedSecret(), LockService.getScriptLock(), flushSheet, () => liveDeps(SpreadsheetApp.getActiveSpreadsheet()));
   } catch (err) {
     console.error(err);
   }
@@ -33,19 +32,22 @@ export function doPost(e: GoogleAppsScript.Events.DoPost): GoogleAppsScript.Cont
 
 /**
  * The answer to one POST body. Never throws.
- * - A body that isn't JSON is `bad_request`, without waiting for the lock.
+ * - A body that isn't JSON, or isn't a request, is `bad_request`; a wrong secret, or none set
+ *   (`secret` is ''), is `bad_secret`. These are answered without waiting for the lock or opening the Sheet.
  * - The request runs inside the script lock, which the timed run takes too, so writes never
  *   overlap. Its Sheet writes are flushed before the lock is released, so the next request sees
  *   them. A lock timeout, a failed flush, or any other error is `server_error`, which the
  *   extension retries.
  */
-export function answerPost(contents: unknown, lock: ScriptLock, flush: () => void, makeDeps: () => HandlerDeps): ExtResponse {
+export function answerPost(contents: unknown, secret: string, lock: ScriptLock, flush: () => void, makeDeps: () => HandlerDeps): ExtResponse {
   let body: unknown;
   try {
     body = JSON.parse(typeof contents === 'string' ? contents : '');
   } catch {
     return { ok: false, error: 'bad_request' };
   }
+  const checked = checkRequest(body, secret);
+  if (!checked.ok) return checked;
   try {
     lock.waitLock(LOCK_WAIT_MS);
   } catch (e) {
@@ -101,30 +103,38 @@ export function timedRun(lock: ScriptLock, flush: () => void, makeDeps: () => Ti
  * 3. Retries up to 10 AI-unavailable items.
  */
 export function runTimer(deps: TimerDeps): void {
+  const step = (run: () => void): void => {
+    try {
+      run();
+    } catch (e) {
+      console.error(e);
+      recordError(e, deps.store, deps.now());
+    }
+  };
   const { store } = deps;
   const now = deps.now();
-  step(store, () => {
+  step(() => {
     store.writeStatus(buildStatusView(store.readState(), now, store.countsToday(now)));
   });
-  step(store, () => {
+  step(() => {
     const s = store.readState();
     const settings = store.readSettings();
     const email = decideEmail({
       next: computeStatus(s, now), lastEmailed: s.lastEmailedStatus, now, offlineHours: settings.offlineHours,
-      lastCheckIn: checkInText(s.lastHeartbeatAt), sheetUrl: deps.sheetUrl(),
+      lastCheckIn: checkInText(s.lastHeartbeatAt), sheetUrl: deps.sheetUrl(), everCheckedIn: s.lastHeartbeatAt !== null,
     });
     if (!email.send) return;
     deps.sendEmail(settings.alertEmail, email.subject, email.body);
     store.writeState({ ...store.readState(), lastEmailedStatus: email.emailedStatus });
   });
-  step(store, () => {
-    retryUnavailable(deps, RETRY_LIMIT);
+  step(() => {
+    retryUnavailable(deps, RETRY_LIMIT);   // stops starting items after about 60 seconds
   });
 }
 
 /**
- * Run once by hand from the editor; safe to run again. It creates the tabs and Settings defaults,
- * sets the Sheet's time zone to IST, creates the shared secret if there is none, replaces the
+ * Run once by hand from the editor; safe to run again. It creates the tabs and Settings defaults
+ * (and removes the empty Sheet1 a new Sheet starts with), sets the Sheet's time zone to IST, creates the shared secret if there is none, replaces the
  * timed-run trigger, and logs the secret for the extension's options page.
  */
 export function setup(): void {
@@ -156,17 +166,12 @@ function flushSheet(): void {
 
 // The handler's deps over the live Sheet, Gemini and clock. No secret set means every request is bad_secret.
 function liveDeps(ss: GoogleAppsScript.Spreadsheet.Spreadsheet): HandlerDeps {
-  const props = PropertiesService.getScriptProperties();
-  return { store: new GasStore(ss, props), askGemini, secret: props.getProperty(SECRET_PROPERTY) ?? '', now: () => new Date() };
+  return { store: new GasStore(ss, PropertiesService.getScriptProperties()), askGemini, secret: sharedSecret(), now: () => new Date() };
 }
 
-function step(store: SheetStore, run: () => void): void {
-  try {
-    run();
-  } catch (e) {
-    console.error(e);
-    recordError(e, store);
-  }
+// The shared secret from Script Properties, or '' if there is none.
+function sharedSecret(): string {
+  return PropertiesService.getScriptProperties().getProperty(SECRET_PROPERTY) ?? '';
 }
 
 // The last check-in for the email, in IST, or '—' if there is none or it can't be read.

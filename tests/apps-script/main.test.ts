@@ -30,7 +30,7 @@ describe('apps-script/main answerPost (Ruling 3)', () => {
     const lock = makeLock();
     let stateAtFlush: string | null = null;
     const flush = vi.fn(() => { stateAtFlush = store.state.lastState; });
-    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual({ ok: true, settings: { dedicatedNumber: '9000000010', leadWords: DEFAULT_LEAD_WORDS } });
+    expect(answerPost(heartbeatBody, 's', lock, flush, () => deps)).toEqual({ ok: true, settings: { dedicatedNumber: '9000000010', leadWords: DEFAULT_LEAD_WORDS } });
     expect(lock.waitLock).toHaveBeenCalledWith(30000);
     expect(stateAtFlush).toBe('ready');                    // flushed after the handler wrote
     expect(flush).toHaveBeenCalledTimes(1);
@@ -40,7 +40,7 @@ describe('apps-script/main answerPost (Ruling 3)', () => {
   it('answers server_error when the flush fails, and still releases the lock', () => {   // Fix round 1
     const lock = makeLock();
     const flush = vi.fn(() => { throw new Error('Service Spreadsheets timed out'); });
-    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual(SERVER_ERROR);
+    expect(answerPost(heartbeatBody, 's', lock, flush, () => deps)).toEqual(SERVER_ERROR);
     expect(lock.releaseLock).toHaveBeenCalledTimes(1);
     expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lock.releaseLock.mock.invocationCallOrder[0]);
     expect(consoleError).toHaveBeenCalled();
@@ -48,18 +48,30 @@ describe('apps-script/main answerPost (Ruling 3)', () => {
   it.each([['not json'], [''], [undefined]])('answers bad_request to a body that is not JSON (%o), without the lock', body => {
     const lock = makeLock();
     const flush = vi.fn(() => {});
-    expect(answerPost(body, lock, flush, () => deps)).toEqual({ ok: false, error: 'bad_request' });
+    expect(answerPost(body, 's', lock, flush, () => deps)).toEqual({ ok: false, error: 'bad_request' });
     expect(lock.waitLock).not.toHaveBeenCalled();
     expect(flush).not.toHaveBeenCalled();
   });
-  it('passes a JSON body of the wrong shape to the handler, which answers bad_request', () => {
-    expect(answerPost('{"secret":"s"}', makeLock(), () => {}, () => deps)).toEqual({ ok: false, error: 'bad_request' });
+  it.each<[string, string, string]>([
+    ['a JSON body of the wrong shape', '{"secret":"s"}', 'bad_request'],
+    ['a wrong secret', JSON.stringify({ ...JSON.parse(heartbeatBody), secret: 'nope' }), 'bad_secret'],
+  ])('answers %s without waiting for the lock (Ruling 72)', (_name, body, error) => {
+    const lock = makeLock();
+    const makeDeps = vi.fn(() => deps);
+    expect(answerPost(body, 's', lock, () => {}, makeDeps)).toEqual({ ok: false, error });
+    expect(lock.waitLock).not.toHaveBeenCalled();
+    expect(makeDeps).not.toHaveBeenCalled();
+  });
+  it('answers bad_secret without the lock when the server has no secret set', () => {
+    const lock = makeLock();
+    expect(answerPost(heartbeatBody, '', lock, () => {}, () => deps)).toEqual({ ok: false, error: 'bad_secret' });
+    expect(lock.waitLock).not.toHaveBeenCalled();
   });
   it('answers server_error to a lock timeout and changes nothing', () => {
     const lock = makeLock();
     const flush = vi.fn(() => {});
     lock.waitLock.mockImplementation(lockTimeout);
-    expect(answerPost(heartbeatBody, lock, flush, () => deps)).toEqual(SERVER_ERROR);
+    expect(answerPost(heartbeatBody, 's', lock, flush, () => deps)).toEqual(SERVER_ERROR);
     expect(store.state.lastHeartbeatAt).toBeNull();
     expect(flush).not.toHaveBeenCalled();
     expect(lock.releaseLock).not.toHaveBeenCalled();
@@ -67,7 +79,7 @@ describe('apps-script/main answerPost (Ruling 3)', () => {
   });
   it('answers server_error when the Sheet can\'t be opened, and still releases the lock', () => {
     const lock = makeLock();
-    expect(answerPost(heartbeatBody, lock, () => {}, () => { throw new Error('Service Spreadsheets failed'); })).toEqual(SERVER_ERROR);
+    expect(answerPost(heartbeatBody, 's', lock, () => {}, () => { throw new Error('Service Spreadsheets failed'); })).toEqual(SERVER_ERROR);
     expect(lock.releaseLock).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalled();
   });
@@ -114,10 +126,16 @@ describe('apps-script/main runTimer (Ruling 4)', () => {
     expect(sendEmail).toHaveBeenCalledTimes(2);
     expect(store.state.lastEmailedStatus).toBe('Logged out');
   });
-  it.each([[null], ['garbage']])('shows the last check-in as — in the email when it is %o', lastHeartbeatAt => {
-    store.state = { ...store.state, lastHeartbeatAt };
+  it('shows the last check-in as — in the email when it is not a date', () => {
+    store.state = { ...store.state, lastHeartbeatAt: 'garbage' };
     runTimer(timer);
     expect(sendEmail).toHaveBeenCalledWith('a@x', 'BotLeads needs attention: Stopped', 'BotLeads status: Stopped\nLast check-in: — (IST)\nSheet: https://sheet.example/x');
+  });
+  it('sends no Stopped email before the extension has ever checked in (Ruling 65)', () => {
+    runTimer(timer);
+    expect(store.status?.status).toBe('Stopped');
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(store.state.lastEmailedStatus).toBe('Working');
   });
   it('retries up to 10 AI-unavailable items', () => {
     waitingForGemini();
@@ -145,12 +163,21 @@ describe('apps-script/main runTimer (Ruling 4)', () => {
     expect(store.leads).toHaveLength(1);
     expect(store.state.lastError).toBe('The Settings tab is missing; run setup');
   });
-  it('records an error from the retry step', () => {
+  it('records an error from the retry step, with its time', () => {
     vi.spyOn(store, 'logEntriesWithOutcome').mockImplementation(() => { throw new Error('Service timed out'); });
     checkedIn('ready');
     runTimer(timer);
-    expect(store.state.lastError).toBe('Service timed out');
+    expect(store.state).toMatchObject({ lastError: 'Service timed out', lastErrorAt: '2026-12-23T05:13:00.000Z' });
     expect(store.status?.status).toBe('Working');
+  });
+  it('stops starting retries after about 60 seconds (Ruling 72)', () => {
+    gemini.mockReturnValue({ ok: false, error: 'unavailable', raw: '' });
+    for (let i = 0; i < 5; i++) handleRequest(req({ ...formatted3Labels, messageKey: `r${i}|0`, messageId: `r${i}` }), deps);
+    let t = new Date('2026-12-23T05:13:00.000Z').getTime();
+    gemini.mockClear();
+    gemini.mockImplementation(() => { t += 25_000; return { ok: false, error: 'timeout', raw: '' }; });   // each Gemini call takes 25 s
+    runTimer({ ...timer, now: () => new Date(t) });
+    expect(gemini).toHaveBeenCalledTimes(3);   // started at 0 s, 25 s and 50 s; not at 75 s
   });
 });
 

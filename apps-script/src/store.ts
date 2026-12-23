@@ -17,8 +17,15 @@ export interface ToCheckRow { postedAt: Date; group: string; why: WhyText; origi
 export interface LogEntry { messageKey: string; messageId: string; postedAt: Date; group: string; text: string; quotedText: string; ruleSummary: string; candidateJson: string; geminiRaw: string; outcome: string; leadPhones: string[] }
 /** The Settings tab. */
 export interface Settings { alertEmail: string; dedicatedNumber: string; offlineHours: string; geminiModel: string; leadWords: string[] }
-/** What the script remembers between runs. Times are ISO 8601 UTC. */
-export interface ServiceState { lastHeartbeatAt: string | null; lastState: ExtState | null; lastReadyAt: string | null; lastEmailedStatus: StatusName; geminiState: 'OK' | 'limit' | 'key'; lastError: string }
+/**
+ * What the script remembers between runs. Times are ISO 8601 UTC.
+ * - loadingSince: when the current unbroken run of `loading` check-ins began; null in any other state.
+ * - lastErrorAt: when lastError happened.
+ */
+export interface ServiceState {
+  lastHeartbeatAt: string | null; lastState: ExtState | null; lastReadyAt: string | null; loadingSince: string | null;
+  lastEmailedStatus: StatusName; geminiState: 'OK' | 'limit' | 'key'; lastError: string; lastErrorAt: string | null;
+}
 /** The Status tab's values. */
 export interface StatusView { status: StatusName; lastCheckIn: string; leadsToday: number; toCheckToday: number; gemini: string; lastError: string }
 

@@ -141,8 +141,17 @@ describe('apps-script/gemini response', () => {   // Review Focus 4
     ['a lead that is not an object', 200, ok({ verdict: 'lead', reason: '', leads: [fullLead, 'Asha'] }), 'unavailable'],
   ])('maps %s to an error', (_name, s, body, e) => { expect(parseGeminiHttp(s, body)).toMatchObject({ ok: false, error: e }); });
 
+  it('says why in a short detail, for the Status tab (Ruling 64)', () => {
+    const retired = '{"error":{"code":404,"message":"models/gemini-x is not found for API version v1beta","status":"NOT_FOUND"}}';
+    expect(parseGeminiHttp(404, retired)).toMatchObject({ ok: false, error: 'unavailable', detail: 'HTTP 404: models/gemini-x is not found for API version v1beta' });
+    expect(parseGeminiHttp(503, '<html>busy</html>')).toMatchObject({ error: 'unavailable', detail: 'HTTP 503' });
+    expect(parseGeminiHttp(429, '{"error":{"message":"Resource has been exhausted"}}')).toMatchObject({ error: 'limit', detail: 'HTTP 429: Resource has been exhausted' });
+    expect(parseGeminiHttp(403, 'x')).toMatchObject({ error: 'key', detail: 'HTTP 403' });
+    expect(parseGeminiHttp(200, JSON.stringify({ status: 'failed', steps: [] }))).toMatchObject({ error: 'unavailable', detail: 'no readable verdict (HTTP 200)' });
+    expect(parseGeminiHttp(400, `{"error":{"message":"${'y'.repeat(400)}"}}`)).toMatchObject({ detail: `HTTP 400: ${'y'.repeat(200)}` });
+  });
   it('keeps raw on errors, cut to 5,000 characters', () => {
-    expect(parseGeminiHttp(500, 'boom')).toEqual({ ok: false, error: 'unavailable', raw: 'boom' });
+    expect(parseGeminiHttp(500, 'boom')).toEqual({ ok: false, error: 'unavailable', raw: 'boom', detail: 'HTTP 500' });
     const long = 'x'.repeat(6000);
     expect(parseGeminiHttp(500, long).raw).toBe('x'.repeat(5000));
     const longOk = ok({ verdict: 'not_lead', reason: 'y'.repeat(6000), leads: [] });

@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CELL_LIMIT, countOnIstDay, LEADS_HEADERS, leadToRow, LOG_HEADERS, logToRow, matchLeadsForMessage, outcomeCells, phoneFromCell,
-  rowsWith, rowToLead, rowToLog, settingsDefaultRows, settingsFromRows, stateFromJson, statusColour, statusRows, TO_CHECK_HEADERS, toCheckToRow,
+  removeEmptyDefaultTab, rowsWith, rowToLead, rowToLog, settingsDefaultRows, settingsFromRows, stateFromJson, statusColour, statusRows, TO_CHECK_HEADERS, toCheckToRow,
 } from '../../apps-script/src/gas-store';
 import type { LeadRow, LogEntry, ServiceState, StoredLead } from '../../apps-script/src/store';
 import { DEFAULT_LEAD_WORDS } from '../../shared/types';
@@ -206,7 +206,9 @@ describe('apps-script/gas-store Settings (Ruling 11)', () => {
 });
 
 describe('apps-script/gas-store stateFromJson', () => {
-  const defaults: ServiceState = { lastHeartbeatAt: null, lastState: null, lastReadyAt: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '' };
+  const defaults: ServiceState = {
+    lastHeartbeatAt: null, lastState: null, lastReadyAt: null, loadingSince: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '', lastErrorAt: null,
+  };
   it.each([[null], ['not json'], ['[1]'], ['"text"']])('starts from the defaults when STATE is %o', json => {
     expect(stateFromJson(json)).toEqual(defaults);
   });
@@ -215,8 +217,15 @@ describe('apps-script/gas-store stateFromJson', () => {
       .toEqual({ ...defaults, lastState: 'ready', lastHeartbeatAt: '2026-12-23T05:00:00.000Z' });
   });
   it('reads back the state it wrote', () => {
-    const s: ServiceState = { lastHeartbeatAt: '2026-12-23T05:00:00.000Z', lastState: 'logged_out', lastReadyAt: null, lastEmailedStatus: 'Logged out', geminiState: 'limit', lastError: 'Sheet is busy' };
+    const s: ServiceState = {
+      lastHeartbeatAt: '2026-12-23T05:00:00.000Z', lastState: 'loading', lastReadyAt: null, loadingSince: '2026-12-23T04:45:00.000Z',
+      lastEmailedStatus: 'Logged out', geminiState: 'limit', lastError: 'Sheet is busy', lastErrorAt: '2026-12-23T04:50:00.000Z',
+    };
     expect(stateFromJson(JSON.stringify(s))).toEqual(s);
+  });
+  it('reads a STATE saved before loadingSince and lastErrorAt existed', () => {   // Rulings 60 and 64
+    const old = '{"lastHeartbeatAt":"2026-12-23T05:00:00.000Z","lastState":"loading","lastReadyAt":null,"lastEmailedStatus":"Working","geminiState":"OK","lastError":"Sheet is busy"}';
+    expect(stateFromJson(old)).toEqual({ ...defaults, lastHeartbeatAt: '2026-12-23T05:00:00.000Z', lastState: 'loading', lastError: 'Sheet is busy' });
   });
 });
 
@@ -234,5 +243,39 @@ describe('apps-script/gas-store Status', () => {
   it('colours Working green and every other status red', () => {
     expect(statusColour('Working')).toBe('#b7e1cd');
     for (const s of ['Stopped', 'Logged out', 'Broken – needs update', 'Wrong WhatsApp account'] as const) expect(statusColour(s)).toBe('#f4c7c3');
+  });
+});
+
+describe('apps-script/gas-store removeEmptyDefaultTab (Ruling 72)', () => {
+  // Just the parts of a Spreadsheet the function uses.
+  const fakeSheet = (name: string, lastRow = 0, lastColumn = 0) => ({ getName: () => name, getLastRow: () => lastRow, getLastColumn: () => lastColumn });
+  const fakeSpreadsheet = (sheets: ReturnType<typeof fakeSheet>[]) => {
+    const ss = {
+      sheets,
+      getSheetByName: (name: string) => ss.sheets.find(t => t.getName() === name) ?? null,
+      getSheets: () => ss.sheets,
+      deleteSheet: vi.fn((t: ReturnType<typeof fakeSheet>) => { ss.sheets = ss.sheets.filter(x => x !== t); }),
+    };
+    return ss;
+  };
+  const run = (ss: ReturnType<typeof fakeSpreadsheet>) => removeEmptyDefaultTab(ss as unknown as GoogleAppsScript.Spreadsheet.Spreadsheet);
+
+  it('deletes an empty Sheet1 once the BotLeads tabs exist', () => {
+    const ss = fakeSpreadsheet([fakeSheet('Sheet1'), fakeSheet('Leads', 1, 7)]);
+    run(ss);
+    expect(ss.sheets.map(t => t.getName())).toEqual(['Leads']);
+  });
+  it.each([['with a value in it', fakeSheet('Sheet1', 1, 1)], ['with only a column used', fakeSheet('Sheet1', 0, 2)]])('keeps Sheet1 %s', (_name, sheet1) => {
+    const ss = fakeSpreadsheet([sheet1, fakeSheet('Leads', 1, 7)]);
+    run(ss);
+    expect(ss.deleteSheet).not.toHaveBeenCalled();
+  });
+  it('keeps Sheet1 when it is the only tab, and does nothing without one', () => {
+    const only = fakeSpreadsheet([fakeSheet('Sheet1')]);
+    run(only);
+    const none = fakeSpreadsheet([fakeSheet('Leads', 1, 7)]);
+    run(none);
+    expect(only.deleteSheet).not.toHaveBeenCalled();
+    expect(none.deleteSheet).not.toHaveBeenCalled();
   });
 });

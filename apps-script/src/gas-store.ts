@@ -9,6 +9,7 @@ type Sheet = GoogleAppsScript.Spreadsheet.Sheet;
 type Spreadsheet = GoogleAppsScript.Spreadsheet.Spreadsheet;
 
 const TABS = { leads: 'Leads', toCheck: 'To check', log: 'Log', status: 'Status', settings: 'Settings' } as const;
+const DEFAULT_TAB = 'Sheet1';
 export const LEADS_HEADERS = ['Posted date', 'Patient name', 'Patient phone', 'Age', 'Gender', 'Condition', 'City'];
 export const TO_CHECK_HEADERS = ['Posted date', 'Group', "Why it's here", 'Original message', 'Ref'];
 export const LOG_HEADERS = ['Logged at', 'Message key', 'Message ID', 'Posted date', 'Group', 'Original text', 'Rules found', 'Gemini answer', 'Outcome', 'Lead phones', 'Candidate'];
@@ -19,7 +20,9 @@ const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 /** The most characters one Sheets cell holds. Longer text is cut, so an outsized message can't make every write fail. */
 export const CELL_LIMIT = 50000;
 const STATE_PROPERTY = 'STATE';
-const DEFAULT_STATE: ServiceState = { lastHeartbeatAt: null, lastState: null, lastReadyAt: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '' };
+const DEFAULT_STATE: ServiceState = {
+  lastHeartbeatAt: null, lastState: null, lastReadyAt: null, loadingSince: null, lastEmailedStatus: 'Working', geminiState: 'OK', lastError: '', lastErrorAt: null,
+};
 
 // Number formats. Text cells are plain text ('@'), so Sheets keeps leading digits, and doesn't
 // read a message as a number, date or formula.
@@ -161,7 +164,8 @@ export class GasStore implements SheetStore {
 
 /**
  * Creates any missing tab, writes the headers or labels on an empty one, and fills each blank
- * Settings value with its default. Never overwrites what is already there.
+ * Settings value with its default. Never overwrites what is already there. Then removes the
+ * new Sheet's empty default tab.
  */
 export function setUpTabs(ss: Spreadsheet, alertEmail: string): void {
   const tables: [string, string[]][] = [[TABS.leads, LEADS_HEADERS], [TABS.toCheck, TO_CHECK_HEADERS], [TABS.log, LOG_HEADERS]];
@@ -185,6 +189,13 @@ export function setUpTabs(ss: Spreadsheet, alertEmail: string): void {
     if (i === -1) settings.getRange(last + 1, 1, 1, 2).setValues([[label, value]]);
     else if (value !== '' && textFromCell(settings.getRange(i + 1, 2).getValue()).trim() === '') settings.getRange(i + 1, 2).setValue(value);
   }
+  removeEmptyDefaultTab(ss);
+}
+
+/** Deletes the tab a new Sheet starts with, `Sheet1`, if it is empty and not the only tab. Anything typed into it keeps it. */
+export function removeEmptyDefaultTab(ss: Spreadsheet): void {
+  const sheet = ss.getSheetByName(DEFAULT_TAB);
+  if (sheet !== null && sheet.getLastRow() === 0 && sheet.getLastColumn() === 0 && ss.getSheets().length > 1) ss.deleteSheet(sheet);
 }
 
 // --- Rows <-> objects (pure) ---
@@ -295,7 +306,10 @@ export function settingsDefaultRows(alertEmail: string): [string, string][] {
   ];
 }
 
-/** The state stored in STATE, over the defaults. Missing or unreadable JSON gives the defaults. */
+/**
+ * The state stored in STATE, over the defaults. Missing or unreadable JSON gives the defaults, and a
+ * field the stored JSON lacks (say, one added in a later version) takes its default.
+ */
 export function stateFromJson(json: string | null): ServiceState {
   try {
     const v: unknown = json === null ? null : JSON.parse(json);
