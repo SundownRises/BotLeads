@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createWaAdapter, toWaMessage, type RawChat, type RawMsg, type WppLike } from '../../extension/src/page/wa-adapter';
-import type { WaMessage } from '../../extension/src/page/processor';
+import { TimeoutError, type WaMessage } from '../../extension/src/page/processor';
 
 // A fake of the read-only slice of wa-js the adapter uses. Every id, number and name here is invented.
 const GROUP = 'g1@g.us';
@@ -24,6 +24,7 @@ class FakeWpp implements WppLike {
   authenticated = true;
   authThrows = false;
   streamMode = 'MAIN';
+  streamThrows = false;
   me: { user: string } | undefined = { user: '919000000010' };
   chats: RawChat[] = [];
   history: Record<string, RawMsg[]> = {};   // per chat, oldest first
@@ -38,7 +39,10 @@ class FakeWpp implements WppLike {
       if (this.authThrows) throw new Error('UserPrefs not found');
       return this.me;
     },
-    getStreamData: () => ({ mode: this.streamMode }),
+    getStreamData: () => {
+      if (this.streamThrows) throw new Error('Stream not found');
+      return { mode: this.streamMode };
+    },
   };
   chat = {
     list: vi.fn(async (_o: { onlyGroups: true; ignoreGroupMetadata: true }): Promise<RawChat[]> => this.chats),
@@ -127,17 +131,25 @@ describe('getMessagesAfter', () => {
     expect(await adapter.getMessagesAfter(GROUP, 1000, 50)).toEqual([]);
   });
 
-  it('rejects when a wa-js call takes longer than 60 seconds', async () => {
+  it('rejects with a TimeoutError when a wa-js call takes longer than 60 seconds', async () => {   // Ruling 59
     vi.useFakeTimers();
     const wpp = new FakeWpp();
     wpp.chat.getMessages.mockReturnValue(new Promise<RawMsg[]>(() => {}));
     wpp.chat.list.mockReturnValue(new Promise<RawChat[]>(() => {}));
     const adapter = createWaAdapter(wpp);
-    const page = expect(adapter.getMessagesAfter(GROUP, 1000, 50)).rejects.toThrow(/60 s/);
+    const page = expect(adapter.getMessagesAfter(GROUP, 1000, 50)).rejects.toThrow(TimeoutError);
     const groups = expect(adapter.listGroups()).rejects.toThrow(/60 s/);
     await vi.advanceTimersByTimeAsync(60_000);
     await page;
     await groups;
+  });
+
+  it('passes on a wa-js call that fails as it is, not as a timeout', async () => {
+    const wpp = new FakeWpp();
+    wpp.chat.list.mockRejectedValue(new Error('ChatStore not found'));
+    const failed = await createWaAdapter(wpp).listGroups().catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(Error);
+    expect(failed).not.toBeInstanceOf(TimeoutError);
   });
 
   it('re-emits a still-decrypting message as new once it decrypts', async () => {
@@ -213,14 +225,29 @@ describe('createWaAdapter', () => {
     adapter.onEdit(m => seen.push(m));
     adapter.onRevoke(id => seen.push(id));
     const torn = { get id(): never { throw new Error('model torn down'); }, get _serialized(): never { throw new Error('key torn down'); } };
-    for (const event of ['chat.new_message', 'chat.msg_edited', 'chat.msg_revoke', 'conn.logout', 'conn.authenticated', 'conn.online']) {
+    adapter.onStreamMode(mode => seen.push(mode));
+    for (const event of ['chat.new_message', 'chat.msg_edited', 'chat.msg_revoke', 'conn.logout', 'conn.authenticated', 'conn.online', 'conn.stream_mode_changed']) {
       for (const payload of [null, undefined, 42, 'x', torn, { msg: torn }, { msg: null }, { refId: torn }, { refId: null, from: torn }]) {
         expect(() => wpp.emit(event, payload)).not.toThrow();
       }
     }
-    expect(seen).toEqual([]);
+    expect(seen).toEqual(['x']);   // a string is a stream mode; the processor ignores one it doesn't know
     expect(error).toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it('reports stream mode changes, and reads the current mode', () => {   // Ruling 61
+    const wpp = new FakeWpp();
+    const adapter = createWaAdapter(wpp);
+    const modes: string[] = [];
+    adapter.onStreamMode(mode => modes.push(mode));
+    wpp.emit('conn.stream_mode_changed', 'CONFLICT');
+    wpp.emit('conn.stream_mode_changed', 'MAIN');
+    expect(modes).toEqual(['CONFLICT', 'MAIN']);
+    wpp.streamMode = 'OFFLINE';
+    expect(adapter.getStreamMode()).toBe('OFFLINE');
+    wpp.streamThrows = true;
+    expect(adapter.getStreamMode()).toBeNull();
   });
 
   it('reports logout and reconnects (login without reload, network back)', () => {
@@ -261,16 +288,24 @@ describe('waitUntilReady', () => {
     expect(done).toBe(true);
   });
 
-  it('rejects when wa-js never loads in time, or cannot reach WhatsApp Web', async () => {
+  it('rejects with a TimeoutError when wa-js never loads in time, or a logged-in page is still syncing', async () => {   // Ruling 59
     vi.useFakeTimers();
     const wpp = new FakeWpp();
     wpp.isFullReady = false;
-    const slow = expect(createWaAdapter(wpp).waitUntilReady(120_000)).rejects.toThrow(/not ready/);
+    const slow = expect(createWaAdapter(wpp).waitUntilReady(120_000)).rejects.toThrow(TimeoutError);
+    const syncing = new FakeWpp();
+    syncing.streamMode = 'SYNCING';
+    const stillSyncing = expect(createWaAdapter(syncing).waitUntilReady(120_000)).rejects.toThrow(/not ready/);
     await vi.advanceTimersByTimeAsync(120_000);
     await slow;
+    await stillSyncing;
+  });
 
+  it('rejects with the wa-js error, not a timeout, when it cannot reach WhatsApp Web', async () => {
     const broken = new FakeWpp();
     broken.authThrows = true;
-    await expect(createWaAdapter(broken).waitUntilReady(120_000)).rejects.toThrow(/login module/);
+    const failed = await createWaAdapter(broken).waitUntilReady(120_000).catch((e: unknown) => e);
+    expect(failed).toMatchObject({ message: 'login module not found' });
+    expect(failed).not.toBeInstanceOf(TimeoutError);
   });
 });

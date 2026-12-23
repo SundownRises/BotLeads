@@ -41,13 +41,16 @@ export interface WorkerCore {
   /** handle, as the ack the bridge waits for: stored only once it resolved. Never rejects. */
   receive(msg: BridgeToWorker): Promise<WorkerAck>;
   ensureInstalledAt(): Promise<number>;
-  /** Sends the due outbox items. Skips if a flush is already running. */
+  /** Sends up to 10 due outbox items, oldest first. Skips if a flush is already running. */
   flush(): Promise<void>;
   /** Asks the tab for its state and posts it straight to Apps Script. Never queued. */
   heartbeat(): Promise<void>;
 }
 
 const NO_TAB = 'No WhatsApp Web tab answered, so nothing was sent';
+// One flush a minute, so at most 10 Gemini calls a minute: a catch-up burst stays inside Gemini's
+// per-minute free limit instead of pushing formatted leads onto the rules-only path (Ruling 70).
+const FLUSH_MAX = 10;
 
 /**
  * The service worker's logic, without chrome.*.
@@ -165,7 +168,7 @@ export function createWorkerCore(deps: WorkerDeps): WorkerCore {
       try {
         const { config, outbox = [] } = await serial(() => storage.get(['config', 'outbox']));
         if (!config) return;
-        for (const item of due(outbox, deps.now())) {
+        for (const item of due(outbox, deps.now()).slice(0, FLUSH_MAX)) {
           const sent = await postJson(deps.fetch, config.appsScriptUrl, config.secret, item.body).then(r => r.ok === true, () => false);
           // Re-read: candidates may have been queued during the send.
           await serial(async () => {

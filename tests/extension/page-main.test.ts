@@ -17,11 +17,13 @@ function setup() {
   let reconnect: () => void = () => {};
   const processor = {
     state: 'loading' as ExtState,
+    restart: false as boolean,
     start: vi.fn(async (_s: ExtSettings) => { log.push('start'); }),
     updateSettings: vi.fn(async (_s: ExtSettings) => {}),
     handle: vi.fn(),
     getState(): ExtState { return processor.state; },
-  } satisfies Processor & { state: ExtState };
+    needsRestart(): boolean { return processor.restart; },
+  } satisfies Processor & { state: ExtState; restart: boolean };
   let processorDeps: ProcessorDeps | null = null;
   const adapter = { onReconnect: (cb: () => void) => { reconnect = cb; } } as unknown as WaJsAdapter;
   const deps = {
@@ -97,6 +99,32 @@ describe('runPage', () => {
     s.processor.state = 'ready';
     s.send({ kind: 'get_state', reqId: 'q2' });
     expect(s.processor.start).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts again every 2 minutes while the processor needs a restart (Ruling 59)', () => {
+    vi.useFakeTimers();
+    const s = setup();
+    s.send({ ...INIT, settings: SETTINGS });
+    s.processor.restart = true;   // e.g. the ready wait timed out while WhatsApp Web was still syncing
+    vi.advanceTimersByTime(119_000);
+    expect(s.processor.start).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1_000);
+    expect(s.processor.start).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(120_000);
+    expect(s.processor.start).toHaveBeenCalledTimes(3);
+    s.processor.restart = false;
+    vi.advanceTimersByTime(600_000);
+    expect(s.processor.start).toHaveBeenCalledTimes(3);
+    expect(s.processor.start).toHaveBeenLastCalledWith(SETTINGS);
+  });
+
+  it('does not restart before the settings arrive', () => {
+    vi.useFakeTimers();
+    const s = setup();
+    s.send({ ...INIT, settings: null });
+    s.processor.restart = true;
+    vi.advanceTimersByTime(600_000);
+    expect(s.processor.start).not.toHaveBeenCalled();
   });
 
   it('starts again on a reconnect, once it has started', () => {

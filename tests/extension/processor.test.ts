@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { createProcessor, type ProcessorDeps, type WaAdapter, type WaMessage } from '../../extension/src/page/processor';
+import { afterEach, beforeEach, describe, it, expect, vi, type Mock } from 'vitest';
+import { createProcessor, TimeoutError, type ProcessorDeps, type WaAdapter, type WaMessage } from '../../extension/src/page/processor';
 import { DEFAULT_LEAD_WORDS, type Candidate, type ExtSettings, type NearMiss } from '../../shared/types';
 import { FORMATTED_LEAD, NEAR_MISS_CHAT, OFF_FORMAT_LEAD, OFF_FORMAT_MENTIONS, UPDATE_MSG } from '../fixtures/messages';
 
@@ -20,8 +20,11 @@ class FakeAdapter implements WaAdapter {
   myNumber: string | null = '919000000010';
   authenticated = true;
   readyFails = false;
+  readyTimesOut = false;
   listGroupsFails = false;
   failMessagesFor: string | null = null;
+  timeOutMessagesFor: string | null = null;
+  streamMode: string | null = 'MAIN';
   groups: { id: string; name: string }[] = [];
   messages: WaMessage[] = [];
   /** Runs inside getMessagesAfter before the page is read, e.g. to emit live events mid catch-up. */
@@ -30,9 +33,11 @@ class FakeAdapter implements WaAdapter {
   private editCbs: ((m: WaMessage) => void)[] = [];
   private revokeCbs: ((id: string) => void)[] = [];
   private logoutCbs: (() => void)[] = [];
+  private streamCbs: ((mode: string) => void)[] = [];
 
   readonly waitUntilReady = vi.fn(async (_timeoutMs: number): Promise<void> => {
     if (this.readyFails) throw new Error('wa-js not ready');
+    if (this.readyTimesOut) throw new TimeoutError('wa-js not ready after 120 s');
   });
   readonly listGroups = vi.fn(async (): Promise<{ id: string; name: string }[]> => {
     if (this.listGroupsFails) throw new Error('listGroups failed');
@@ -41,6 +46,7 @@ class FakeAdapter implements WaAdapter {
   readonly getMessagesAfter = vi.fn(async (chatId: string, afterTs: number, limit: number): Promise<WaMessage[]> => {
     if (this.getMessagesAfter.mock.calls.length > 100) throw new Error('catch-up did not end');
     if (chatId === this.failMessagesFor) throw new Error('getMessagesAfter failed');
+    if (chatId === this.timeOutMessagesFor) throw new TimeoutError('wa-js chat.getMessages took longer than 60 s');
     this.beforePage?.(chatId, afterTs);
     return this.messages
       .filter(m => m.chatId === chatId && m.timestamp >= afterTs)
@@ -53,7 +59,13 @@ class FakeAdapter implements WaAdapter {
   onEdit(cb: (m: WaMessage) => void): void { this.editCbs.push(cb); }
   onRevoke(cb: (messageId: string) => void): void { this.revokeCbs.push(cb); }
   onLogout(cb: () => void): void { this.logoutCbs.push(cb); }
+  onStreamMode(cb: (mode: string) => void): void { this.streamCbs.push(cb); }
+  getStreamMode(): string | null { return this.streamMode; }
 
+  emitStreamMode(mode: string): void {
+    this.streamMode = mode;
+    this.streamCbs.forEach(cb => cb(mode));
+  }
   emitNew(m: WaMessage): void { this.newCbs.forEach(cb => cb(m)); }
   emitEdit(m: WaMessage): void { this.editCbs.forEach(cb => cb(m)); }
   emitRevoke(id: string): void { this.revokeCbs.forEach(cb => cb(id)); }
@@ -62,6 +74,7 @@ class FakeAdapter implements WaAdapter {
 
 function setup(checkpoints: Record<string, number> = {}) {
   const adapter = new FakeAdapter();
+  const clock = { now: NOW_S };
   const deps = {
     adapter,
     checkpoints,
@@ -70,10 +83,14 @@ function setup(checkpoints: Record<string, number> = {}) {
     sendCandidate: vi.fn<(c: Candidate) => void>(),
     sendRevoke: vi.fn<(messageId: string) => void>(),
     saveNearMiss: vi.fn<(n: NearMiss) => void>(),
-    nowSeconds: () => NOW_S,
+    nowSeconds: () => clock.now,
   } satisfies ProcessorDeps;
-  return { adapter, deps, processor: createProcessor(deps) };
+  return { adapter, deps, clock, processor: createProcessor(deps) };
 }
+
+let consoleError: Mock;
+beforeEach(() => { consoleError = vi.spyOn(console, 'error').mockImplementation(() => {}) as unknown as Mock; });
+afterEach(() => { vi.restoreAllMocks(); });
 
 /** A processor started with no groups, so it is ready for live messages at once. */
 async function started() {
@@ -561,5 +578,219 @@ describe('extension/processor: checkpoints and catch-up', () => {
     expect(adapter.getMessagesAfter).toHaveBeenCalledTimes(2);
     expect(sentKeys(deps)).toEqual(['a1|0']);
     expect(deps.sendRevoke.mock.calls).toEqual([['a0']]);
+  });
+});
+
+describe('extension/processor: timeouts (Ruling 59)', () => {
+  it('a ready wait that times out is loading, not error, and wants a restart', async () => {
+    const { adapter, processor } = setup();
+    adapter.readyTimesOut = true;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('loading');
+    expect(processor.needsRestart()).toBe(true);
+    expect(adapter.listGroups).not.toHaveBeenCalled();
+  });
+
+  it('a wa-js call that times out during catch-up is loading; checkpoints already saved stay', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100, [OTHER.id]: 100 });
+    adapter.groups = [GROUP, OTHER];
+    adapter.messages = [msg({ id: 'a1' })];
+    adapter.timeOutMessagesFor = OTHER.id;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('loading');
+    expect(processor.needsRestart()).toBe(true);
+    expect(deps.saveCheckpoint.mock.calls).toEqual([[GROUP.id, POSTED]]);
+  });
+
+  it('a start after a timeout catches up and goes ready', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg()];
+    adapter.readyTimesOut = true;
+    await processor.start(SETTINGS);
+    adapter.readyTimesOut = false;
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('ready');
+    expect(processor.needsRestart()).toBe(false);
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+  });
+
+  it('wants a restart in error, but not while a run is in flight, nor when ready, logged out or on the wrong account', async () => {
+    const { adapter, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    let inFlight: boolean | null = null;
+    adapter.beforePage = () => { inFlight = processor.needsRestart(); };
+    await processor.start(SETTINGS);
+    expect(inFlight).toBe(false);
+    expect([processor.getState(), processor.needsRestart()]).toEqual(['ready', false]);
+
+    adapter.failMessagesFor = GROUP.id;
+    await processor.start(SETTINGS);
+    expect([processor.getState(), processor.needsRestart()]).toEqual(['error', true]);
+
+    adapter.failMessagesFor = null;
+    await processor.start({ ...SETTINGS, dedicatedNumber: '9000000099' });
+    expect([processor.getState(), processor.needsRestart()]).toEqual(['wrong_account', false]);
+    adapter.authenticated = false;
+    await processor.start(SETTINGS);
+    expect([processor.getState(), processor.needsRestart()]).toEqual(['logged_out', false]);
+  });
+
+  it('logs why a run stopped (L172)', async () => {
+    const { adapter, processor } = setup();
+    adapter.listGroupsFails = true;
+    await processor.start(SETTINGS);
+    expect(consoleError).toHaveBeenCalledWith(expect.stringMatching(/^\[BotLeads\]/), expect.objectContaining({ message: 'listGroups failed' }));
+  });
+});
+
+describe('extension/processor: stream mode (Ruling 61)', () => {
+  it.each([['CONFLICT', 'loading'], ['OFFLINE', 'loading'], ['PROXYBLOCK', 'loading'], ['TOS_BLOCK', 'logged_out'], ['SMB_TOS_BLOCK', 'logged_out'], ['DEPRECATED_VERSION', 'error']])(
+    '%s makes it %s, and nothing is sent while it lasts', async (mode, state) => {
+      const { adapter, deps, processor } = await started();
+      adapter.emitStreamMode(mode);
+      expect(processor.getState()).toBe(state);
+      adapter.emitNew(msg());
+      nothingSent(deps);
+      expect(deps.saveCheckpoint).not.toHaveBeenCalled();
+    });
+
+  it('a return to MAIN catches up what was posted meanwhile, then goes live', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    await processor.start(SETTINGS);
+    adapter.emitStreamMode('CONFLICT');   // another tab took the session ("Use here")
+    adapter.messages = [msg()];
+    adapter.emitStreamMode('SYNCING');
+    expect(processor.getState()).toBe('loading');
+    adapter.emitStreamMode('MAIN');
+    await vi.waitFor(() => expect(processor.getState()).toBe('ready'));
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+    adapter.emitNew(msg({ id: 'm2', timestamp: POSTED + 60 }));
+    expect(sentKeys(deps)).toEqual(['m1|0', 'm2|0']);
+  });
+
+  it('a stream problem during catch-up stops it', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100, [OTHER.id]: 100 });
+    adapter.groups = [GROUP, OTHER];
+    adapter.messages = [msg({ id: 'a1' }), msg({ id: 'b1', chatId: OTHER.id, chatName: OTHER.name })];
+    adapter.beforePage = chatId => { if (chatId === GROUP.id && adapter.streamMode === 'MAIN') adapter.emitStreamMode('OFFLINE'); };
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('loading');
+    expect(sentKeys(deps)).toEqual([]);
+    expect(adapter.getMessagesAfter).toHaveBeenCalledTimes(1);
+  });
+
+  it('a start while the stream mode is a problem goes no further than the ready wait', async () => {
+    const { adapter, processor } = setup();
+    adapter.streamMode = 'CONFLICT';
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('loading');
+    expect(adapter.listGroups).not.toHaveBeenCalled();
+    adapter.streamMode = 'DEPRECATED_VERSION';
+    await processor.start(SETTINGS);
+    expect(processor.getState()).toBe('error');
+  });
+
+  it('MAIN while ready, SYNCING and QR start nothing', async () => {
+    const { adapter, processor } = await started();
+    adapter.emitStreamMode('MAIN');
+    adapter.emitStreamMode('SYNCING');
+    adapter.emitStreamMode('QR');
+    expect(adapter.waitUntilReady).toHaveBeenCalledTimes(1);
+    expect(processor.getState()).toBe('ready');
+  });
+});
+
+describe('extension/processor: still-decrypting messages (Ruling 62)', () => {
+  const cipher = (o: Partial<WaMessage> = {}) => msg({ type: 'ciphertext', body: '', ...o });
+
+  it('holds the group checkpoint at the message until it decrypts, then handles it and moves on', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [cipher(), msg({ id: 'm2', timestamp: POSTED + 60, body: 'ok thanks' })];
+    await processor.start(SETTINGS);
+    expect(deps.saveCheckpoint.mock.calls).toEqual([[GROUP.id, POSTED]]);
+    nothingSent(deps);
+
+    adapter.emitNew(msg());   // wa-js emits it again once it has decrypted
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+    expect(deps.saveCheckpoint).toHaveBeenLastCalledWith(GROUP.id, POSTED + 60);
+  });
+
+  it('a catch-up after a reload reads from the held point again', async () => {
+    const first = setup({ [GROUP.id]: 100 });
+    first.adapter.groups = [GROUP];
+    first.adapter.messages = [cipher(), msg({ id: 'm2', timestamp: POSTED + 60, body: 'ok thanks' })];
+    await first.processor.start(SETTINGS);
+    const saved = Object.fromEntries(first.deps.saveCheckpoint.mock.calls);
+
+    const second = setup(saved);   // the page reloaded before it decrypted; now it has
+    second.adapter.groups = [GROUP];
+    second.adapter.messages = [msg(), msg({ id: 'm2', timestamp: POSTED + 60, body: 'ok thanks' })];
+    await second.processor.start(SETTINGS);
+    expect(second.adapter.getMessagesAfter).toHaveBeenCalledWith(GROUP.id, POSTED, 50);
+    expect(sentKeys(second.deps)).toEqual(['m1|0']);
+    expect(second.deps.saveCheckpoint).toHaveBeenLastCalledWith(GROUP.id, POSTED + 60);
+  });
+
+  it('is not skipped when it decrypts during the catch-up that read it', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100, [OTHER.id]: 100 });
+    adapter.groups = [GROUP, OTHER];
+    adapter.messages = [cipher()];
+    adapter.beforePage = chatId => { if (chatId === OTHER.id) adapter.emitNew(msg()); };
+    await processor.start(SETTINGS);
+    expect(sentKeys(deps)).toEqual(['m1|0']);
+  });
+
+  it('holds at the oldest of several, and releases each as it decrypts', async () => {
+    const { adapter, deps } = await started();
+    const saved = () => deps.saveCheckpoint.mock.calls.map(([, ts]) => ts - POSTED);
+    adapter.emitNew(cipher({ id: 'c1', timestamp: POSTED }));
+    adapter.emitNew(cipher({ id: 'c2', timestamp: POSTED + 30 }));
+    adapter.emitNew(msg({ id: 'm3', timestamp: POSTED + 60, body: 'ok' }));
+    expect(saved()).toEqual([0]);
+    adapter.emitNew(msg({ id: 'c1', timestamp: POSTED, body: 'ok' }));
+    expect(saved()).toEqual([0, 30]);
+    adapter.emitNew(msg({ id: 'c2', timestamp: POSTED + 30, body: 'ok' }));
+    expect(saved()).toEqual([0, 30, 60]);
+  });
+
+  it('lets the checkpoint past a message still decrypting 24 hours after it was posted', async () => {
+    const { adapter, deps, clock } = await started();
+    adapter.emitNew(cipher());
+    adapter.emitNew(msg({ id: 'm2', timestamp: POSTED + 60, body: 'ok' }));
+    expect(deps.saveCheckpoint).toHaveBeenLastCalledWith(GROUP.id, POSTED);
+    clock.now = POSTED + 24 * 60 * 60;
+    adapter.emitNew(msg({ id: 'm3', timestamp: POSTED + 90, body: 'ok' }));
+    expect(deps.saveCheckpoint).toHaveBeenLastCalledWith(GROUP.id, POSTED + 90);
+  });
+
+  it('places no hold for a message already 24 hours old', async () => {
+    const { adapter, deps, clock } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [cipher(), msg({ id: 'm2', timestamp: POSTED + 60, body: 'ok' })];
+    clock.now = POSTED + 24 * 60 * 60;
+    await createProcessor(deps).start(SETTINGS);
+    expect(deps.saveCheckpoint).toHaveBeenLastCalledWith(GROUP.id, POSTED + 60);
+  });
+
+  it('never moves a checkpoint back for a hold', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: POSTED + 120 });
+    adapter.groups = [GROUP];
+    await processor.start(SETTINGS);
+    adapter.emitNew(cipher());
+    adapter.emitNew(msg({ id: 'm2', timestamp: POSTED + 180, body: 'ok' }));
+    expect(deps.saveCheckpoint).not.toHaveBeenCalled();
+  });
+});
+
+describe('extension/processor: catch-up group names (Ruling 72)', () => {
+  it('labels a caught-up message with the group list name when the message only has the chat id', async () => {
+    const { adapter, deps, processor } = setup({ [GROUP.id]: 100 });
+    adapter.groups = [GROUP];
+    adapter.messages = [msg({ chatName: GROUP.id })];
+    await processor.start(SETTINGS);
+    expect(deps.sendCandidate.mock.calls[0][0].group).toBe('Referrals A');
   });
 });

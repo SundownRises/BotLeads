@@ -29,12 +29,20 @@
  *   seconds into it, so both are accepted). If an edit event has none, the time it arrived is used.
  * - `ciphertext` messages ("waiting for this message") exist. For a live one, wa-js emits `chat.new_message` again
  *   when its type changes (it decrypted). A message that catch-up read while still ciphertext gets no event, so
- *   getMessagesAfter watches it (`once('change:type')`) and passes it on as new.
+ *   getMessagesAfter watches it (`once('change:type')`) and passes it on as new. The watch lives only as long as
+ *   the page; the processor's checkpoint hold covers a reload.
+ * - Stream mode: `conn.stream_mode_changed` carries the new StreamMode (QR, MAIN, SYNCING, OFFLINE, CONFLICT,
+ *   PROXYBLOCK, TOS_BLOCK, SMB_TOS_BLOCK, DEPRECATED_VERSION). A tab another tab took the session from ("Use here")
+ *   is CONFLICT and receives nothing.
+ * - Timeouts: the ready wait and every async wa-js call reject with TimeoutError when they run out of time, so the
+ *   processor reads them as "still loading". A wa-js exception passes through as it is ("broken").
  * - wa-js sends Google Analytics by default; build.mjs prepends `WPPConfig.disableGoogleAnalytics = true`.
  * - Read only: this file calls only isFullReady, conn.isAuthenticated, conn.getMyUserId, conn.getStreamData,
  *   chat.list, chat.getMessages and on(). Nothing here writes to WhatsApp or changes its state.
+ * - tests/extension/wa-js-types.test.ts ties WppLike and WaEvent to the wa-js type definitions, so a renamed
+ *   function or event fails `npm run typecheck` after a wa-js update.
  */
-import type { WaAdapter, WaMessage } from './processor';
+import { TimeoutError, type WaAdapter, type WaMessage } from './processor';
 
 export type RawWid = string | { _serialized?: string; user?: string };
 export interface RawKey { _serialized?: string; remote?: RawWid }
@@ -53,7 +61,10 @@ export interface RawMsg {
   chat?: RawChat;
   once?(event: 'change:type', cb: () => void): void;
 }
-type WaEvent = 'chat.new_message' | 'chat.msg_edited' | 'chat.msg_revoke' | 'conn.logout' | 'conn.authenticated' | 'conn.online';
+/** The wa-js events the adapter subscribes to. */
+export type WaEvent =
+  | 'chat.new_message' | 'chat.msg_edited' | 'chat.msg_revoke'
+  | 'conn.logout' | 'conn.authenticated' | 'conn.online' | 'conn.stream_mode_changed';
 
 /** The read-only slice of wa-js the adapter uses. */
 export interface WppLike {
@@ -84,6 +95,7 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
   const revokeCbs: ((messageId: string) => void)[] = [];
   const logoutCbs: (() => void)[] = [];
   const reconnectCbs: (() => void)[] = [];
+  const streamCbs: ((mode: string) => void)[] = [];
   const watched = new WeakSet<RawMsg>();   // ciphertext messages already watched
 
   const emitNew = (r: RawMsg): void => {
@@ -107,6 +119,7 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
   on('conn.logout', () => deliver(logoutCbs, undefined));
   on('conn.authenticated', () => deliver(reconnectCbs, undefined));
   on('conn.online', online => { if (online === true) deliver(reconnectCbs, undefined); });
+  on('conn.stream_mode_changed', mode => { if (typeof mode === 'string') deliver(streamCbs, mode); });
 
   // wa-js has loaded, and a logged-in page has finished syncing. A logged-out page doesn't wait for login.
   // isAuthenticated throws here (not in the adapter's own isAuthenticated) when wa-js can't reach WhatsApp Web.
@@ -141,7 +154,7 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
           } catch (e) {
             return reject(e);
           }
-          if (waited >= timeoutMs) return reject(new Error(`wa-js not ready after ${timeoutMs / 1000} s`));
+          if (waited >= timeoutMs) return reject(new TimeoutError(`wa-js not ready after ${timeoutMs / 1000} s`));
           waited += POLL_MS;
           setTimeout(check, POLL_MS);
         };
@@ -163,6 +176,10 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
       } catch {
         return null;
       }
+    },
+
+    getStreamMode() {
+      return streamMode() ?? null;
     },
 
     async listGroups() {
@@ -205,6 +222,7 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
     onEdit(cb) { editCbs.push(cb); },
     onRevoke(cb) { revokeCbs.push(cb); },
     onLogout(cb) { logoutCbs.push(cb); },
+    onStreamMode(cb) { streamCbs.push(cb); },
     onReconnect(cb) { reconnectCbs.push(cb); },
   };
 }
@@ -282,7 +300,7 @@ function deliver<T>(cbs: ((x: T) => void)[], x: T): void {
 
 function withTimeout<T>(p: Promise<T>, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`wa-js ${what} took longer than ${CALL_TIMEOUT_MS / 1000} s`)), CALL_TIMEOUT_MS);
+    const timer = setTimeout(() => reject(new TimeoutError(`wa-js ${what} took longer than ${CALL_TIMEOUT_MS / 1000} s`)), CALL_TIMEOUT_MS);
     p.then(v => { clearTimeout(timer); resolve(v); }, e => { clearTimeout(timer); reject(e); });
   });
 }

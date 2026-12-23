@@ -14,11 +14,13 @@ export interface PageDeps {
 }
 
 const INIT_RETRY_MS = 10_000;
+const RESTART_MS = 120_000;
 
 /**
  * Builds the processor once init arrives and starts it when the settings first become available (from init or the
- * first settings message); later settings update it. A get_state answered while in error starts it again, and so
- * does a reconnect. Until the settings arrive, the state is loading.
+ * first settings message); later settings update it. Every 2 minutes it starts again if the processor needs it (in
+ * error, or still loading after a timeout or a stream problem, with no run in flight). A get_state answered while in
+ * error starts it again too, and so does a reconnect. Until the settings arrive, the state is loading.
  */
 export function runPage(deps: PageDeps): void {
   let processor: Processor | null = null;
@@ -37,6 +39,7 @@ export function runPage(deps: PageDeps): void {
   const retry = setInterval(askInit, INIT_RETRY_MS);   // the worker may not have answered
 
   deps.adapter.onReconnect(() => { if (started) start(); });
+  setInterval(() => { if (processor?.needsRestart()) start(); }, RESTART_MS);   // start() waits for the settings
 
   deps.listen(msg => {
     switch (msg.kind) {

@@ -137,6 +137,18 @@ describe('flush', () => {
     ]);
   });
 
+  it('sends at most 10 items per run, oldest first; the rest go on the next run (Ruling 70)', async () => {
+    const { storage, deps, core } = setup({ config: CONFIG });
+    const ids = Array.from({ length: 12 }, (_, i) => `m${i + 1}`);
+    for (const id of ids) await core.handle({ kind: 'candidate', candidate: cand(id) });
+    await core.flush();
+    expect(deps.fetch).toHaveBeenCalledTimes(10);
+    expect(storage.data.outbox?.map(i => i.id)).toEqual(['m11|0', 'm12|0']);
+    await core.flush();
+    expect(deps.fetch).toHaveBeenCalledTimes(12);
+    expect(storage.data.outbox).toEqual([]);
+  });
+
   it('sends only due items', async () => {
     const { deps, core, advance } = setup({ config: CONFIG });
     await core.handle({ kind: 'candidate', candidate: cand('m1') });
