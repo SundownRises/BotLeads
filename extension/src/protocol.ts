@@ -16,6 +16,8 @@ export interface Envelope { botleads: 'page' | 'bridge'; msg: PageToBridge | Bri
 export type BridgeToWorker = Exclude<PageToBridge, { kind: 'state' }>;
 /** The worker's answer to get_init. */
 export interface InitData { settings: ExtSettings | null; checkpoints: Record<string, number>; installedAt: number }
+/** The worker's answer to every bridge message: stored only once it is in storage; init only for get_init. */
+export type WorkerAck = { stored: true; init?: InitData } | { stored: false };
 
 /** Worker → bridge (chrome.tabs.sendMessage). */
 export type WorkerToBridge = { kind: 'get_state' } | { kind: 'settings'; settings: ExtSettings };

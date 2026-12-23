@@ -204,6 +204,25 @@ describe('createWaAdapter', () => {
     expect(edits.map(m => [m.body, m.editedAt])).toEqual([['edited', 1798002900], ['edited again', 1798003000]]);
   });
 
+  it('never throws back into wa-js, whatever the event payload', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const wpp = new FakeWpp();
+    const adapter = createWaAdapter(wpp);
+    const seen: unknown[] = [];
+    adapter.onNewMessage(m => seen.push(m));
+    adapter.onEdit(m => seen.push(m));
+    adapter.onRevoke(id => seen.push(id));
+    const torn = { get id(): never { throw new Error('model torn down'); }, get _serialized(): never { throw new Error('key torn down'); } };
+    for (const event of ['chat.new_message', 'chat.msg_edited', 'chat.msg_revoke', 'conn.logout', 'conn.authenticated', 'conn.online']) {
+      for (const payload of [null, undefined, 42, 'x', torn, { msg: torn }, { msg: null }, { refId: torn }, { refId: null, from: torn }]) {
+        expect(() => wpp.emit(event, payload)).not.toThrow();
+      }
+    }
+    expect(seen).toEqual([]);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   it('reports logout and reconnects (login without reload, network back)', () => {
     const wpp = new FakeWpp();
     const adapter = createWaAdapter(wpp);

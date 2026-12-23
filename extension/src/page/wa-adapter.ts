@@ -90,20 +90,23 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
     const m = toWaMessage(r);
     if (m) deliver(newCbs, m);
   };
-  wpp.on('chat.new_message', r => emitNew(r as RawMsg));
-  wpp.on('chat.msg_edited', ev => {
+  // Handlers run inside wa-js's emitter, within WhatsApp's own MsgStore updates: each whole body is guarded,
+  // payload reading included, so nothing throws back into it.
+  const on = (event: WaEvent, handler: (payload: unknown) => void): void => wpp.on(event, guarded(handler));
+  on('chat.new_message', r => emitNew(r as RawMsg));
+  on('chat.msg_edited', ev => {
     const m = toWaMessage((ev as { msg?: RawMsg }).msg ?? {});
     if (m) deliver(editCbs, m.editedAt === null ? { ...m, editedAt: Math.floor(Date.now() / 1000) } : m);
   });
-  wpp.on('chat.msg_revoke', ev => {
+  on('chat.msg_revoke', ev => {
     const { refId, from } = ev as { refId?: RawKey; from?: RawWid };
     const messageId = keyString(refId);
     const chatId = chatIdOfKey(refId) || widString(from);
     if (messageId !== '' && isGroupId(chatId)) deliver(revokeCbs, messageId);
   });
-  wpp.on('conn.logout', () => deliver(logoutCbs, undefined));
-  wpp.on('conn.authenticated', () => deliver(reconnectCbs, undefined));
-  wpp.on('conn.online', online => { if (online === true) deliver(reconnectCbs, undefined); });
+  on('conn.logout', () => deliver(logoutCbs, undefined));
+  on('conn.authenticated', () => deliver(reconnectCbs, undefined));
+  on('conn.online', online => { if (online === true) deliver(reconnectCbs, undefined); });
 
   // wa-js has loaded, and a logged-in page has finished syncing. A logged-out page doesn't wait for login.
   // isAuthenticated throws here (not in the adapter's own isAuthenticated) when wa-js can't reach WhatsApp Web.
@@ -125,7 +128,7 @@ export function createWaAdapter(wpp: WppLike): WaJsAdapter {
   function watchCiphertext(r: RawMsg): void {
     if (r.type !== 'ciphertext' || typeof r.once !== 'function' || watched.has(r)) return;
     watched.add(r);
-    r.once('change:type', () => emitNew(r));
+    r.once('change:type', guarded(() => emitNew(r)));
   }
 
   return {
@@ -255,6 +258,16 @@ function chatName(chat: RawChat | undefined, chatId: string): string {
 
 function isGroupId(chatId: string): boolean {
   return chatId.endsWith('@g.us');
+}
+
+function guarded<A extends unknown[]>(fn: (...args: A) => void): (...args: A) => void {
+  return (...args) => {
+    try {
+      fn(...args);
+    } catch (e) {
+      console.error('BotLeads: could not read a WhatsApp Web event', e);
+    }
+  };
 }
 
 function deliver<T>(cbs: ((x: T) => void)[], x: T): void {

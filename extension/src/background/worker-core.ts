@@ -1,5 +1,5 @@
 import type { ExtSettings, NearMiss } from '../../../shared/types';
-import type { BridgeToWorker, InitData, StateReply } from '../protocol';
+import type { BridgeToWorker, InitData, StateReply, WorkerAck } from '../protocol';
 import { postJson } from './api';
 import { addNearMiss } from './near-misses';
 import { due, enqueue, markFailed, markSent, type OutboxItem } from './outbox';
@@ -38,6 +38,8 @@ export interface WorkerDeps {
 export interface WorkerCore {
   /** Stores a page message; resolves once it is stored. get_init resolves to the init data, the rest to null. */
   handle(msg: BridgeToWorker): Promise<InitData | null>;
+  /** handle, as the ack the bridge waits for: stored only once it resolved. Never rejects. */
+  receive(msg: BridgeToWorker): Promise<WorkerAck>;
   ensureInstalledAt(): Promise<number>;
   /** Sends the due outbox items. Skips if a flush is already running. */
   flush(): Promise<void>;
@@ -95,7 +97,7 @@ export function createWorkerCore(deps: WorkerDeps): WorkerCore {
     if (settings) await deps.sendSettingsToTab(settings);
   }
 
-  return {
+  const core: WorkerCore = {
     async handle(msg) {
       switch (msg.kind) {
         case 'candidate':
@@ -143,6 +145,16 @@ export function createWorkerCore(deps: WorkerDeps): WorkerCore {
       }
     },
 
+    async receive(msg) {
+      try {
+        const init = await core.handle(msg);
+        return init === null ? { stored: true } : { stored: true, init };
+      } catch (e) {
+        console.error('BotLeads: could not store a page message; the bridge sends it again', e);
+        return { stored: false };
+      }
+    },
+
     ensureInstalledAt() {
       return serial(installedAt);
     },
@@ -168,4 +180,24 @@ export function createWorkerCore(deps: WorkerDeps): WorkerCore {
 
     heartbeat,
   };
+  return core;
+}
+
+/** The repeating alarms, by name, with their period in minutes. */
+export const ALARMS = { heartbeat: 15, flush: 1 } as const;
+
+export interface AlarmApi {
+  get(name: string): Promise<{ periodInMinutes?: number } | undefined>;
+  create(name: string, info: { periodInMinutes: number }): Promise<void>;
+}
+
+/**
+ * Creates each alarm that is missing or has another period. Run on every wake: onInstalled and onStartup miss a
+ * re-enabled extension or cleared alarms, and without the flush alarm queued leads never leave. An alarm that is
+ * already right is left alone, since create would restart its period.
+ */
+export async function ensureAlarms(alarms: AlarmApi): Promise<void> {
+  for (const [name, periodInMinutes] of Object.entries(ALARMS)) {
+    if ((await alarms.get(name))?.periodInMinutes !== periodInMinutes) await alarms.create(name, { periodInMinutes });
+  }
 }

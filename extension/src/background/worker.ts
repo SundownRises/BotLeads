@@ -1,6 +1,6 @@
 // The service worker: the chrome.* glue around worker-core.
 import type { BridgeToWorker, StateReply, WorkerToBridge } from '../protocol';
-import { createWorkerCore, type KeyValueStore, type Stored } from './worker-core';
+import { createWorkerCore, ensureAlarms, type KeyValueStore, type Stored } from './worker-core';
 
 const WHATSAPP_TABS = 'https://web.whatsapp.com/*';
 
@@ -29,30 +29,25 @@ const core = createWorkerCore({
   sendSettingsToTab: async settings => { await toTab({ kind: 'settings', settings }); },
 });
 
-function setUp(): void {
-  chrome.alarms.create('heartbeat', { periodInMinutes: 15 });
-  chrome.alarms.create('flush', { periodInMinutes: 1 });
-  void core.heartbeat();
-}
+// Every wake, not only onInstalled / onStartup: a re-enabled extension or cleared alarms would otherwise leave
+// queued leads unsent.
+void ensureAlarms({ get: name => chrome.alarms.get(name), create: (name, info) => chrome.alarms.create(name, info) });
 
 chrome.runtime.onInstalled.addListener(() => {
   void core.ensureInstalledAt();
-  setUp();
+  void core.heartbeat();
 });
-chrome.runtime.onStartup.addListener(setUp);
+chrome.runtime.onStartup.addListener(() => { void core.heartbeat(); });
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'heartbeat') void core.heartbeat();
   else if (alarm.name === 'flush') void core.flush();
 });
 
-// From the bridge. The answer goes back once the message is stored.
+// From the bridge: ack {stored:true} only once the message is stored, {stored:false} if storing failed.
 chrome.runtime.onMessage.addListener((msg: BridgeToWorker, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || sender.tab === undefined) return;
-  core.handle(msg).then(sendResponse, e => {
-    console.error('BotLeads: could not store a page message', e);
-    sendResponse(null);
-  });
+  void core.receive(msg).then(sendResponse);
   return true;
 });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createWorkerCore, type KeyValueStore, type Stored, type WorkerDeps } from '../../extension/src/background/worker-core';
+import { createWorkerCore, ensureAlarms, type KeyValueStore, type Stored, type WorkerDeps } from '../../extension/src/background/worker-core';
 import type { StateReply } from '../../extension/src/protocol';
 import type { Candidate, ExtResponse, ExtSettings } from '../../shared/types';
 
@@ -219,5 +219,44 @@ describe('heartbeat', () => {
     await core.heartbeat();
     expect(deps.fetch).not.toHaveBeenCalled();
     expect(storage.data.lastHeartbeat).toMatchObject({ at: NOW, ok: false, error: expect.stringMatching(/no WhatsApp Web tab/i) });
+  });
+});
+
+describe('receive (the ack the bridge waits for)', () => {
+  it('acks stored once the message is stored, with the init data for get_init', async () => {
+    const { storage, core } = setup({ settings: SETTINGS });
+    expect(await core.receive({ kind: 'candidate', candidate: cand('m1') })).toEqual({ stored: true });
+    expect(storage.data.outbox).toHaveLength(1);
+    expect(await core.receive({ kind: 'get_init', reqId: 'r1' }))
+      .toEqual({ stored: true, init: { settings: SETTINGS, checkpoints: {}, installedAt: 1798003000 } });
+  });
+
+  it('acks not stored when storing fails, and the queue carries on', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { storage, core } = setup();
+    vi.spyOn(storage, 'set').mockRejectedValueOnce(new Error('storage unavailable'));
+    expect(await core.receive({ kind: 'candidate', candidate: cand('m1') })).toEqual({ stored: false });
+    expect(await core.receive({ kind: 'candidate', candidate: cand('m1') })).toEqual({ stored: true });   // the bridge's retry
+    expect(storage.data.outbox?.map(i => i.id)).toEqual(['m1|0']);
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+});
+
+describe('ensureAlarms', () => {
+  it('creates only a missing or changed alarm, so a wake does not reset the schedule', async () => {
+    const alarms = new Map<string, { periodInMinutes?: number }>([['heartbeat', { periodInMinutes: 15 }]]);
+    const api = {
+      get: vi.fn(async (name: string) => alarms.get(name)),
+      create: vi.fn(async (name: string, info: { periodInMinutes: number }) => { alarms.set(name, info); }),
+    };
+    await ensureAlarms(api);
+    expect(api.create).toHaveBeenCalledExactlyOnceWith('flush', { periodInMinutes: 1 });
+    await ensureAlarms(api);   // the next wake
+    expect(api.create).toHaveBeenCalledTimes(1);
+    alarms.set('heartbeat', { periodInMinutes: 30 });   // an older build's period
+    await ensureAlarms(api);
+    expect(api.create).toHaveBeenLastCalledWith('heartbeat', { periodInMinutes: 15 });
+    expect(api.create).toHaveBeenCalledTimes(2);
   });
 });
