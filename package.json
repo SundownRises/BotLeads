@@ -9,7 +9,7 @@
     "build": "node build.mjs",
     "push:script": "npm run build && clasp push --force",
     "deploy:script": "node scripts/deploy-script.mjs",
-    "update-wajs": "npm install --save-exact @wppconnect/wa-js@latest && npm run build && npm test",
+    "update-wajs": "npm install --save-exact @wppconnect/wa-js@latest && npm run build && npm run typecheck && npm test",
     "tune": "tsx tools/tune-export.ts"
   },
   "dependencies": {
