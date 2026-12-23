@@ -1,0 +1,92 @@
+// The Status tab and the "stopped working" emails, worked out from what the script remembers.
+// Pure: the timed run reads the state and writes the results. Every time shown is in IST,
+// whatever zone the machine running this is in.
+
+import type { ServiceState, StatusName, StatusView } from './store';
+
+const STOPPED_AFTER_MS = 60 * 60 * 1000;
+const GEMINI_TEXT: Record<ServiceState['geminiState'], string> = { OK: 'OK', limit: 'Limit reached - using rules only', key: 'Key error' };
+const OFFLINE_RE = /^\s*(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})\s*$/;
+
+const IST = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+
+/** The time in IST as `DD Mon, HH:MM`, e.g. '23 Dec, 10:45'. */
+export function formatIst(d: Date): string {
+  const p = istParts(d);
+  return `${p.day} ${p.month}, ${p.hour}:${p.minute}`;
+}
+
+/**
+ * Stopped when there's no check-in, or the last is more than 60 minutes old. Otherwise the
+ * extension's state: `loading` counts as Working only if it was ready in the last 60 minutes.
+ */
+export function computeStatus(s: ServiceState, now: Date): StatusName {
+  if (!isWithinHour(s.lastHeartbeatAt, now)) return 'Stopped';
+  switch (s.lastState) {
+    case 'ready': return 'Working';
+    case 'loading': return isWithinHour(s.lastReadyAt, now) ? 'Working' : 'Stopped';
+    case 'logged_out': return 'Logged out';
+    case 'error': return 'Broken – needs update';
+    case 'wrong_account': return 'Wrong WhatsApp account';
+    case null: return 'Stopped';
+  }
+}
+
+/**
+ * Whether the IST time of day is inside `spec`, like '22:00–08:00' or '09:00-17:00'. The start is
+ * inside, the end isn't, and the window may cross midnight. A blank or unreadable spec is never.
+ */
+export function isInOfflineHours(now: Date, spec: string): boolean {
+  const m = OFFLINE_RE.exec(spec);
+  if (m === null) return false;
+  const start = minuteOfDay(m[1], m[2]);
+  const end = minuteOfDay(m[3], m[4]);
+  if (start === null || end === null) return false;
+  const p = istParts(now);
+  const t = Number(p.hour) * 60 + Number(p.minute);
+  return start <= end ? start <= t && t < end : t >= start || t < end;
+}
+
+/**
+ * One email each time the status changes from the last one emailed. A Stopped status inside the
+ * offline hours counts as no change. The body holds no patient details.
+ */
+export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now: Date; offlineHours: string; lastCheckIn: string; sheetUrl: string }):
+  { send: false } | { send: true; subject: string; body: string; emailedStatus: StatusName } {
+  if (i.next === 'Stopped' && isInOfflineHours(i.now, i.offlineHours)) return { send: false };
+  if (i.next === i.lastEmailed) return { send: false };
+  const subject = i.next === 'Working' ? 'BotLeads is working again' : `BotLeads needs attention: ${i.next}`;
+  const body = `BotLeads status: ${i.next}\nLast check-in: ${i.lastCheckIn} (IST)\nSheet: ${i.sheetUrl}`;
+  return { send: true, subject, body, emailedStatus: i.next };
+}
+
+/** The Status tab's values. A missing check-in or error shows as '—'. */
+export function buildStatusView(s: ServiceState, now: Date, counts: { leads: number; toCheck: number }): StatusView {
+  return {
+    status: computeStatus(s, now),
+    lastCheckIn: s.lastHeartbeatAt === null ? '—' : formatIst(new Date(s.lastHeartbeatAt)),
+    leadsToday: counts.leads,
+    toCheckToday: counts.toCheck,
+    gemini: GEMINI_TEXT[s.geminiState],
+    lastError: s.lastError === '' ? '—' : s.lastError,
+  };
+}
+
+function istParts(d: Date): Record<'day' | 'month' | 'hour' | 'minute', string> {
+  const parts: Record<string, string> = {};
+  for (const p of IST.formatToParts(d)) parts[p.type] = p.value;
+  return { day: parts.day, month: parts.month, hour: parts.hour, minute: parts.minute };
+}
+
+// At most 60 minutes before `now`. Missing or unreadable times aren't.
+function isWithinHour(iso: string | null, now: Date): boolean {
+  if (iso === null) return false;
+  const age = now.getTime() - Date.parse(iso);
+  return age <= STOPPED_AFTER_MS;
+}
+
+function minuteOfDay(hh: string, mm: string): number | null {
+  const h = Number(hh);
+  const m = Number(mm);
+  return h <= 23 && m <= 59 ? h * 60 + m : null;
+}

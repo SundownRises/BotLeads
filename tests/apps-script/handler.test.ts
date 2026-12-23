@@ -1,40 +1,17 @@
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest, processCandidate, type HandlerDeps } from '../../apps-script/src/handler';
-import type { GeminiLead, GeminiOutcome, GeminiRequestInput } from '../../apps-script/src/gemini';
-import type { Settings } from '../../apps-script/src/store';
-import { classify } from '../../shared/classify';
-import { DEFAULT_LEAD_WORDS, type Candidate } from '../../shared/types';
-import { FORMATTED_LEAD, OFF_FORMAT_LEAD, OFF_FORMAT_MENTIONS } from '../fixtures/messages';
-import { FakeStore } from './fake-store';
+import { DEFAULT_LEAD_WORDS } from '../../shared/types';
+import type { FakeStore } from './fake-store';
+import { asha, candidateOf, formatted, leadsVerdict, leadVerdict, makeDeps, NOW, offFormat, req, type GeminiSpy } from './helpers';
 
-const NOW = new Date('2026-12-23T05:13:00Z');
-const SETTINGS: Settings = { alertEmail: 'a@x', dedicatedNumber: '9000000010', offlineHours: '', geminiModel: 'gemini-3.5-flash-lite', leadWords: DEFAULT_LEAD_WORDS };
-
-const asha = (overrides: Partial<GeminiLead> = {}): GeminiLead =>
-  ({ patientName: 'Asha Rao', age: 25, gender: 'Female', condition: 'sleep disturbance', city: null, patientPhoneRef: 'PHONE1', ...overrides });
-const leadsVerdict = (...leads: GeminiLead[]): GeminiOutcome => ({ ok: true, raw: '', verdict: { verdict: 'lead', reason: '', leads } });
-const leadVerdict = (overrides: Partial<GeminiLead>): GeminiOutcome => leadsVerdict(asha(overrides));
-
-const candidateOf = (body: string, mentionedNumbers: string[], id: string): Candidate => {
-  const c = classify({ body, quotedBody: null, mentionedNumbers, leadWords: DEFAULT_LEAD_WORDS });
-  return {
-    messageKey: `${id}|0`, messageId: id, group: 'Referrals A', postedAt: '2026-12-23T05:12:00.000Z',
-    text: c.text, quotedText: c.quotedText, phones: c.phones, labelsFound: c.labelsFound, ruleFields: c.ruleFields, isEdit: false,
-  };
-};
-const formatted = candidateOf(FORMATTED_LEAD, [], 'm1');
-const offFormat = candidateOf(OFF_FORMAT_LEAD, OFF_FORMAT_MENTIONS, 'm3');
-const req = (c: Candidate) => ({ secret: 's', type: 'candidate', candidate: c });
 const heartbeat = (state: string) => ({ secret: 's', type: 'heartbeat', state, extensionVersion: '1', waJsVersion: '1' });
 
 let store: FakeStore;
-let gemini: Mock<(input: GeminiRequestInput) => GeminiOutcome>;
+let gemini: GeminiSpy;
 let deps: HandlerDeps;
 
 beforeEach(() => {
-  store = new FakeStore(SETTINGS);
-  gemini = vi.fn((_input: GeminiRequestInput) => leadVerdict({}));
-  deps = { store, askGemini: gemini, secret: 's', now: () => NOW };
+  ({ store, gemini, deps } = makeDeps());
 });
 
 describe('apps-script/handler', () => {
