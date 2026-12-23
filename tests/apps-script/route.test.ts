@@ -92,7 +92,8 @@ describe('apps-script/route', () => {
     expect(route({ candidate: offFormat, gemini: failed })).toEqual([{ kind: 'to_check', why: 'AI unavailable' }]);
   });
   it('adds two leads with different phones in one message', () => {
-    const actions = route({ gemini: lead(asha, kiranDas), phoneMap: { PHONE1: '9000000001', PHONE2: '9000000002' } });
+    const withKiran = { ...candidate, text: `${candidate.text}\nAlso Kiran Das from Nagpur` };
+    const actions = route({ candidate: withKiran, gemini: lead(asha, kiranDas), phoneMap: { PHONE1: '9000000001', PHONE2: '9000000002' } });
     expect(actions).toEqual([{ kind: 'append_lead', row: ashaRow }, { kind: 'append_lead', row: kiranDasRow }]);
   });
   it('skips the second of two leads with the same phone and name in one message', () => {
@@ -126,6 +127,61 @@ describe('apps-script/route', () => {
   it('leaves the earlier row of an edit alone when the lead has no phone', () => {
     const actions = route({ candidate: { ...candidate, phones: [] }, gemini: lead({ ...asha, patientPhoneRef: null }), previousLeads: [stored({ rowRef: 7 })] });
     expect(actions).toEqual([{ kind: 'to_check', why: 'Lead but no phone found' }]);
+  });
+});
+
+describe('apps-script/route Gemini failure with several patients (Ruling 63)', () => {
+  const twoPatients = candidateOf(classify({
+    body: '*Patient Referral Details*\nPatient Name: Asha Rao\nPatient Age: 25\nPatient Contact: 9000000001\nPatient Name: Kiran Das\nPatient Age: 40\nPatient Contact: 9000000002\nReferred By: Dr Test\nPrice Per Session (₹): 2000\nRemarks (if any): siblings',
+    quotedBody: null, mentionedNumbers: [], leadWords: DEFAULT_LEAD_WORDS,
+  }));
+  it('sends a template with two patient names to To check as AI unavailable', () => {
+    expect(twoPatients.labelsFound).toHaveLength(6);
+    expect(route({ candidate: twoPatients, gemini: failed })).toEqual([{ kind: 'to_check', why: 'AI unavailable' }]);
+  });
+  it('counts the quoted message too, and two contact labels for one name', () => {
+    const quoted = { ...candidate, quotedText: 'Patient Contact: 9000000002' };
+    expect(route({ candidate: quoted, gemini: failed })).toEqual([{ kind: 'to_check', why: 'AI unavailable' }]);
+  });
+  it('still adds a single-patient template from the rules', () => {
+    expect(route({ gemini: failed })).toMatchObject([{ kind: 'append_lead' }]);
+  });
+});
+
+describe('apps-script/route Gemini city (Ruling 71)', () => {
+  const inPune = lead({ ...asha, city: 'Pune' });
+  it('blanks a city the message does not name', () => {
+    expect(route({ gemini: inPune })).toEqual([{ kind: 'append_lead', row: ashaRow }]);
+  });
+  it('keeps a city the message names, in any case', () => {
+    const named = { ...candidate, text: `${candidate.text}\nLives in PUNE` };
+    expect(route({ candidate: named, gemini: inPune })).toEqual([{ kind: 'append_lead', row: { ...ashaRow, city: 'Pune' } }]);
+  });
+  it('keeps a city only the quoted message names', () => {
+    const quoted = { ...candidate, quotedText: 'She is from pune' };
+    expect(route({ candidate: quoted, gemini: inPune })).toEqual([{ kind: 'append_lead', row: { ...ashaRow, city: 'Pune' } }]);
+  });
+});
+
+describe('apps-script/route rules-only edit (Ruling 72)', () => {
+  const own = stored({ rowRef: 7, patientName: 'Asha Rao', age: 26, gender: 'Female', condition: 'insomnia', city: 'Pune' });
+  const edit = { ...candidate, messageKey: 'msg-1|1798002900', isEdit: true };
+  it('keeps the earlier row\'s values for the fields the rules leave blank', () => {
+    const blankRemarks = { ...edit, ruleFields: { ...edit.ruleFields, remarks: null, age: null } };
+    expect(route({ candidate: blankRemarks, gemini: failed, recentLeads: [own], previousLeads: [own] })).toEqual([{
+      kind: 'update_lead', rowRef: 7,
+      row: { postedAt: new Date(POSTED_AT), patientName: 'Asha Rao (Mother : Meena Rao)', patientPhone: '9000000001', age: 26, gender: 'Female', condition: 'insomnia', city: 'Pune' },
+    }]);
+  });
+  it('lets the rules\' own values replace the earlier ones', () => {
+    expect(route({ candidate: edit, gemini: failed, recentLeads: [own], previousLeads: [own] })).toEqual([{
+      kind: 'update_lead', rowRef: 7,
+      row: { postedAt: new Date(POSTED_AT), patientName: 'Asha Rao (Mother : Meena Rao)', patientPhone: '9000000001', age: 25, gender: 'Female', condition: 'sleep disturbance', city: 'Pune' },
+    }]);
+  });
+  it('takes Gemini\'s answer as it is for an edit Gemini read', () => {
+    expect(route({ candidate: edit, gemini: lead({ ...asha, gender: null }), recentLeads: [own], previousLeads: [own] }))
+      .toEqual([{ kind: 'update_lead', rowRef: 7, row: { ...ashaRow, gender: null } }]);
   });
 });
 
