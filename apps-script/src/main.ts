@@ -1,0 +1,166 @@
+// The Apps Script entry points: doPost answers the extension, onTimer runs every 15 minutes, and
+// setup is run once by hand from the editor. answerPost and runTimer hold the decisions and take
+// their services as deps, so they are tested without Apps Script; the rest is thin glue.
+
+import type { ExtResponse } from '../../shared/types';
+import { askGemini } from './gas-gemini';
+import { GasStore, setUpTabs } from './gas-store';
+import { handleRequest, recordError, type HandlerDeps } from './handler';
+import { retryUnavailable } from './retry';
+import { buildStatusView, computeStatus, decideEmail, formatIst } from './status';
+import type { SheetStore } from './store';
+
+const LOCK_WAIT_MS = 30000;
+const RETRY_LIMIT = 10;
+const TIMER_MINUTES = 15;
+const SECRET_PROPERTY = 'SHARED_SECRET';
+const TIME_ZONE = 'Asia/Kolkata';
+const SERVER_ERROR: ExtResponse = { ok: false, error: 'server_error' };
+
+export interface PostLock { waitLock(timeoutInMillis: number): void; releaseLock(): void }
+export interface TimerDeps extends HandlerDeps { sendEmail(to: string, subject: string, body: string): void; sheetUrl(): string }
+
+/** The web app's POST handler. It always answers JSON: an HTML error page would break the extension's outbox. */
+export function doPost(e: GoogleAppsScript.Events.DoPost): GoogleAppsScript.Content.TextOutput {
+  let res = SERVER_ERROR;
+  try {
+    res = answerPost(e?.postData?.contents, LockService.getScriptLock(), () => liveDeps(SpreadsheetApp.getActiveSpreadsheet()));
+  } catch (err) {
+    console.error(err);
+  }
+  return ContentService.createTextOutput(JSON.stringify(res)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * The answer to one POST body. Never throws.
+ * - A body that isn't JSON is `bad_request`, without waiting for the lock.
+ * - The request runs inside the script lock, which the timed run takes too, so writes never
+ *   overlap. A lock timeout, or any error, is `server_error`, which the extension retries.
+ */
+export function answerPost(contents: unknown, lock: PostLock, makeDeps: () => HandlerDeps): ExtResponse {
+  let body: unknown;
+  try {
+    body = JSON.parse(typeof contents === 'string' ? contents : '');
+  } catch {
+    return { ok: false, error: 'bad_request' };
+  }
+  try {
+    lock.waitLock(LOCK_WAIT_MS);
+  } catch (e) {
+    console.error(e);
+    return SERVER_ERROR;
+  }
+  try {
+    return handleRequest(body, makeDeps());
+  } catch (e) {
+    console.error(e);
+    return SERVER_ERROR;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** The timed run. If a request holds the lock for 30 seconds, this run is skipped; the next is 15 minutes later. */
+export function onTimer(): void {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(LOCK_WAIT_MS);
+  } catch {
+    console.warn('BotLeads timed run skipped: the script lock is busy.');
+    return;
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    runTimer({ ...liveDeps(ss), sendEmail: (to, subject, body) => MailApp.sendEmail(to, subject, body), sheetUrl: () => ss.getUrl() });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * One timed run, in three steps. A step that fails goes to `state.lastError` and the next step
+ * still runs.
+ * 1. Writes the Status tab.
+ * 2. Sends the alert email if one is due. What it emailed is remembered only once the send has
+ *    worked, so a failed send is tried again on the next run.
+ * 3. Retries up to 10 AI-unavailable items.
+ */
+export function runTimer(deps: TimerDeps): void {
+  const { store } = deps;
+  const now = deps.now();
+  step(store, () => {
+    store.writeStatus(buildStatusView(store.readState(), now, store.countsToday(now)));
+  });
+  step(store, () => {
+    const s = store.readState();
+    const settings = store.readSettings();
+    const email = decideEmail({
+      next: computeStatus(s, now), lastEmailed: s.lastEmailedStatus, now, offlineHours: settings.offlineHours,
+      lastCheckIn: checkInText(s.lastHeartbeatAt), sheetUrl: deps.sheetUrl(),
+    });
+    if (!email.send) return;
+    deps.sendEmail(settings.alertEmail, email.subject, email.body);
+    store.writeState({ ...store.readState(), lastEmailedStatus: email.emailedStatus });
+  });
+  step(store, () => {
+    retryUnavailable(deps, RETRY_LIMIT);
+  });
+}
+
+/**
+ * Run once by hand from the editor; safe to run again. It creates the tabs and Settings defaults,
+ * sets the Sheet's time zone to IST, creates the shared secret if there is none, replaces the
+ * timed-run trigger, and logs the secret for the extension's options page.
+ */
+export function setup(): void {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const email = ownEmail();
+  setUpTabs(ss, email);
+  ss.setSpreadsheetTimeZone(TIME_ZONE);
+
+  const props = PropertiesService.getScriptProperties();
+  let secret = props.getProperty(SECRET_PROPERTY) ?? '';
+  if (secret === '') {
+    secret = Utilities.getUuid();
+    props.setProperty(SECRET_PROPERTY, secret);
+  }
+
+  for (const t of ScriptApp.getProjectTriggers()) {
+    if (t.getHandlerFunction() === 'onTimer') ScriptApp.deleteTrigger(t);
+  }
+  ScriptApp.newTrigger('onTimer').timeBased().everyMinutes(TIMER_MINUTES).create();
+
+  if (email === '') Logger.log('Your email address could not be read. Type the alert email into the Settings tab.');
+  Logger.log(`BotLeads is set up. The shared secret for the extension's options page is: ${secret}`);
+}
+
+// The handler's deps over the live Sheet, Gemini and clock. No secret set means every request is bad_secret.
+function liveDeps(ss: GoogleAppsScript.Spreadsheet.Spreadsheet): HandlerDeps {
+  const props = PropertiesService.getScriptProperties();
+  return { store: new GasStore(ss, props), askGemini, secret: props.getProperty(SECRET_PROPERTY) ?? '', now: () => new Date() };
+}
+
+function step(store: SheetStore, run: () => void): void {
+  try {
+    run();
+  } catch (e) {
+    console.error(e);
+    recordError(e, store);
+  }
+}
+
+// The last check-in for the email, in IST, or '—' if there is none or it can't be read.
+function checkInText(iso: string | null): string {
+  const t = iso === null ? NaN : Date.parse(iso);
+  return Number.isNaN(t) ? '—' : formatIst(new Date(t));
+}
+
+// The address of the account running setup, or '' if Apps Script won't give it.
+function ownEmail(): string {
+  try {
+    return Session.getEffectiveUser().getEmail();
+  } catch (e) {
+    console.warn(e);
+    return '';
+  }
+}
