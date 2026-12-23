@@ -7,7 +7,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "node build.mjs",
-    "push:script": "npm run build && clasp push"
+    "push:script": "npm run build && clasp push",
+    "tune": "tsx tools/tune-export.ts"
   },
   "dependencies": {
     "@wppconnect/wa-js": "4.8.6"
