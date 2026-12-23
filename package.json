@@ -10,7 +10,7 @@
     "push:script": "npm run build && clasp push"
   },
   "dependencies": {
-    "@wppconnect/wa-js": "^4.8.6"
+    "@wppconnect/wa-js": "4.8.6"
   },
   "devDependencies": {
     "@google/clasp": "^3.4.1",
