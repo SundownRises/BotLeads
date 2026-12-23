@@ -51,6 +51,22 @@ describe('apps-script/route', () => {
     const sibling = lead({ ...asha, patientName: 'Kiran Rao (Mother : Meena Rao)' });
     expect(route({ gemini: sibling, recentLeads: [stored()] })).toEqual([{ kind: 'to_check', why: 'Same phone, different name' }]);
   });
+  it('sends two different non-Latin names on the same phone to To check', () => {
+    const actions = route({ gemini: lead({ ...asha, patientName: 'किरण राव' }), recentLeads: [stored({ patientName: 'आशा राव' })] });
+    expect(actions).toEqual([{ kind: 'to_check', why: 'Same phone, different name' }]);
+  });
+  it('skips the same non-Latin name on the same phone as a repeat', () => {
+    const actions = route({ gemini: lead({ ...asha, patientName: 'आशा राव' }), recentLeads: [stored({ patientName: 'आशा राव' })] });
+    expect(actions).toEqual([{ kind: 'skip_repeat', phone: '9000000001' }]);
+  });
+  it('sends a nameless lead on the phone of a named one to To check', () => {
+    const actions = route({ gemini: lead({ ...asha, patientName: null }), recentLeads: [stored({ patientName: 'Asha Rao' })] });
+    expect(actions).toEqual([{ kind: 'to_check', why: 'Same phone, different name' }]);
+  });
+  it('skips two nameless leads on the same phone as a repeat', () => {
+    const actions = route({ gemini: lead({ ...asha, patientName: null }), recentLeads: [stored({ patientName: '' })] });
+    expect(actions).toEqual([{ kind: 'skip_repeat', phone: '9000000001' }]);
+  });
   it('adds the same phone again once the earlier row is over 30 days old', () => {
     expect(route({ recentLeads: [stored({ postedAt: daysAgo(31) })] })).toEqual([{ kind: 'append_lead', row: ashaRow }]);
   });

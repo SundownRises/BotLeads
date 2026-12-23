@@ -125,13 +125,16 @@ function leadPhone(ref: string | null, input: RouteInput): string | null {
 }
 
 // Similar if OSA similarity is at least 0.8, or one cleaned name contains the other.
+// A missing name is similar only to another missing name: '' would be contained in every name.
 function similarNames(a: string, b: string): boolean {
   const x = cleanName(a);
   const y = cleanName(b);
+  if (x === '' || y === '') return x === y;
   return similarity(x, y) >= NAME_SIMILARITY || x.includes(y) || y.includes(x);
 }
 
-// Cut at the first '(', lowercase, keep only letters and spaces, collapse and trim spaces.
+// Cut at the first '(', lowercase, keep only letters (any script, with their combining marks)
+// and spaces, collapse and trim spaces.
 function cleanName(name: string): string {
-  return name.split('(')[0].toLowerCase().replace(/[^a-z ]/g, '').replace(/ +/g, ' ').trim();
+  return name.split('(')[0].toLowerCase().replace(/[^\p{L}\p{M} ]/gu, '').replace(/ +/g, ' ').trim();
 }
