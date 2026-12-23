@@ -1,0 +1,22 @@
+{
+  "name": "botleads",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@wppconnect/wa-js": "^4.8.6"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.4.1",
+    "@types/chrome": "^0.3.10",
+    "@types/google-apps-script": "^2.0.19",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
