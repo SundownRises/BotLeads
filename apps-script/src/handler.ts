@@ -63,8 +63,11 @@ export function processCandidate(c: Candidate, deps: HandlerDeps, opts: { isRetr
   const previousLeads = c.isEdit ? store.leadsForMessage(c.messageId) : [];
   const actions = routeCandidate({ candidate: c, gemini, phoneMap: map, recentLeads, previousLeads, now });
 
+  // A retry swaps its old To check row only once its leads are written, so a failed write leaves
+  // the row for the next try. The old row goes before any new one, as both share the same Ref.
+  writeLeads(actions, store);
   if (opts.isRetry) store.removeToCheck(c.messageKey);
-  applyActions(actions, c, store);
+  writeToCheck(actions, c, store);
 
   const outcome = outcomeOf(actions);
   const geminiRaw = gemini.ok ? gemini.raw : `Gemini error (${gemini.error})${gemini.raw === '' ? '' : `: ${gemini.raw}`}`;
@@ -109,13 +112,17 @@ function saveGeminiState(gemini: GeminiOutcome, store: SheetStore): void {
   if (s.geminiState !== geminiState) store.writeState({ ...s, geminiState });
 }
 
-// Leads rows in order, then at most one To check row: rows are keyed by Ref (the message key),
-// so a message's first reason is the one shown.
-function applyActions(actions: Action[], c: Candidate, store: SheetStore): void {
+// The Leads rows, in order.
+function writeLeads(actions: Action[], store: SheetStore): void {
   for (const a of actions) {
     if (a.kind === 'append_lead') store.appendLead(a.row);
     if (a.kind === 'update_lead') store.updateLead(a.rowRef, a.row);
   }
+}
+
+// At most one To check row: rows are keyed by Ref (the message key), so a message's first
+// reason is the one shown.
+function writeToCheck(actions: Action[], c: Candidate, store: SheetStore): void {
   const check = actions.find((a): a is Extract<Action, { kind: 'to_check' }> => a.kind === 'to_check');
   if (check !== undefined) {
     store.appendToCheck({ postedAt: new Date(c.postedAt), group: c.group, why: check.why, original: c.text, ref: c.messageKey });

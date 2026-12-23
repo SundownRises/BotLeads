@@ -92,8 +92,13 @@ describe('apps-script/status decideEmail', () => {
       expect(decideEmail({ ...common, next: 'Working', lastEmailed: 'Logged out', offlineHours: '22:00–08:00' })).toMatchObject({ send: true, subject: 'BotLeads is working again', emailedStatus: 'Working' });
     });
   });
-  it('emails when it moves from one red status to another', () => {
-    expect(decideEmail({ ...common, next: 'Logged out', lastEmailed: 'Stopped', offlineHours: '' })).toMatchObject({ send: true, emailedStatus: 'Logged out' });
+  describe('staying red (Ruling 24: no repeat emails while it stays red)', () => {
+    it('sends nothing going from Stopped to Logged out', () => {
+      expect(decideEmail({ ...common, next: 'Logged out', lastEmailed: 'Stopped', offlineHours: '' })).toEqual({ send: false });
+    });
+    it('sends nothing going from Logged out to Stopped', () => {
+      expect(decideEmail({ ...common, next: 'Stopped', lastEmailed: 'Logged out', offlineHours: '' })).toEqual({ send: false });
+    });
   });
   it('writes the status, the IST check-in and the Sheet link in the body', () => {
     const e = decideEmail({ ...common, next: 'Logged out', lastEmailed: 'Working', offlineHours: '' });

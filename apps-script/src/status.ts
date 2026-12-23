@@ -48,15 +48,18 @@ export function isInOfflineHours(now: Date, spec: string): boolean {
 }
 
 /**
- * One email each time the status changes from the last one emailed. Inside the offline hours no
- * stop or back email goes out: turning Stopped, or Working again after Stopped, counts as no
- * change (the back email goes on the first run after them). The body holds no patient details.
+ * One email when the status turns red after the last email said Working, and one when it is
+ * Working again; none while it stays red, from one red status to another. Inside the offline
+ * hours no stop or back email goes out: turning Stopped, or Working again after Stopped, counts
+ * as no change (the back email goes on the first run after them). The body holds no patient details.
  */
 export function decideEmail(i: { next: StatusName; lastEmailed: StatusName; now: Date; offlineHours: string; lastCheckIn: string; sheetUrl: string }):
   { send: false } | { send: true; subject: string; body: string; emailedStatus: StatusName } {
-  const stopOrBack = i.next === 'Stopped' || (i.next === 'Working' && i.lastEmailed === 'Stopped');
+  const turnsRed = i.lastEmailed === 'Working' && i.next !== 'Working';
+  const turnsWorking = i.lastEmailed !== 'Working' && i.next === 'Working';
+  if (!turnsRed && !turnsWorking) return { send: false };
+  const stopOrBack = turnsRed ? i.next === 'Stopped' : i.lastEmailed === 'Stopped';
   if (stopOrBack && isInOfflineHours(i.now, i.offlineHours)) return { send: false };
-  if (i.next === i.lastEmailed) return { send: false };
   const subject = i.next === 'Working' ? 'BotLeads is working again' : `BotLeads needs attention: ${i.next}`;
   const body = `BotLeads status: ${i.next}\nLast check-in: ${i.lastCheckIn} (IST)\nSheet: ${i.sheetUrl}`;
   return { send: true, subject, body, emailedStatus: i.next };

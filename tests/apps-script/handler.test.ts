@@ -151,6 +151,16 @@ describe('apps-script/handler retries', () => {
     expect(store.log[0]).toMatchObject({ outcome: 'lead_added', leadPhones: ['9000000002'] });
     expect(store.state.geminiState).toBe('OK');
   });
+  it('a retry that lands in To check again leaves one row, with the new reason', () => {
+    gemini.mockReturnValueOnce({ ok: false, error: 'limit', raw: '' });
+    handleRequest(req(offFormat), deps);
+    gemini.mockReturnValue({ ok: true, raw: '', verdict: { verdict: 'unsure', reason: '', leads: [] } });
+
+    expect(processCandidate(offFormat, deps, { isRetry: true })).toBe('to_check:gemini_unsure');
+    expect(store.toCheck).toMatchObject([{ why: 'Gemini unsure', ref: 'm3|0' }]);
+    expect(store.toCheck).toHaveLength(1);
+    expect(store.log[0].outcome).toBe('to_check:gemini_unsure');
+  });
   it('a retry Gemini still fails changes nothing', () => {
     gemini.mockReturnValueOnce({ ok: false, error: 'limit', raw: '' });
     handleRequest(req(offFormat), deps);

@@ -61,6 +61,12 @@ describe('apps-script/retry', () => {
       expect(store.state.lastError).toBe('Sheet is busy');
       expectFirstLeftAndSecondResolved();
     });
+    it('keeps the To check row when writing the lead fails', () => {   // Fix round 1, finding 1
+      vi.spyOn(store, 'appendLead').mockImplementationOnce(() => { throw new Error('Service timed out'); });
+      expect(retryUnavailable(deps, 10)).toBe(1);
+      expect(store.state.lastError).toBe('Service timed out');
+      expectFirstLeftAndSecondResolved();
+    });
     it('records an unreadable candidate, leaves that item and retries the next', () => {
       store.log[0].candidateJson = '{"messageKey": "m5|0"';   // cut short
       expect(retryUnavailable(deps, 10)).toBe(1);
