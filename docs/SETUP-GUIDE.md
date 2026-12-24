@@ -62,6 +62,8 @@ What it's for: it downloads wa-js (the library that reads WhatsApp Web), clasp (
 
 You should see `added … packages` after the first command. After the second you should see `Test Files … passed`, with nothing failed.
 
+If the first command also warns that `esbuild` has install scripts "not yet covered by allowScripts", that's fine. The build works without that script.
+
 ## Part 2: The Google side (Sheet and script)
 
 Use the same Google account all through this part.
