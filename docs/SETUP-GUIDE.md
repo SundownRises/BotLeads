@@ -2,8 +2,11 @@
 
 This guide sets BotLeads up from scratch on the laptop that will run it. When you've finished, leads posted in your WhatsApp groups show up in a Google Sheet within a few minutes.
 
+**Moving BotLeads to a new laptop?** To keep using the Sheet you already have, follow "Moving to a new laptop" at the end of this guide instead. It skips the steps that make a new Sheet.
+
 You need:
-- the Windows laptop that will stay on, with Google Chrome
+- the Windows laptop that will stay on, with Google Chrome and VS Code
+- the GitHub account that owns the private BotLeads repository (the code is downloaded from there)
 - the Google account that should own the Sheet (alert emails go to it)
 - the dedicated phone (the WhatsApp number used only for BotLeads), and your own phone
 - about an hour
@@ -16,14 +19,29 @@ Two values are secret. Never paste either one into a chat (Claude Code included)
 - **The Gemini API key.** It goes in one place only: the script's Script Properties, as `GEMINI_API_KEY` (step 8). Never put it in the Sheet.
 - **The shared secret.** `setup` creates it (step 7). It goes in one place only: the extension's options page (step 13).
 
+The code lives in a private GitHub repository. Keep it private, and keep secrets and real data out of it. Git already ignores the files that tie BotLeads to your accounts (`.clasp.json`, `.deployment-id`) and the `exports` folder, so none of them reach GitHub. The Google login (step 4) is saved in your Windows user folder, outside BotLeads.
+
 Privacy, in plain words:
 - BotLeads uses Gemini's free tier. Google may use what it's sent to improve its products, and people at Google may read it. Phone numbers are hidden before anything is sent, but names and health details are not. That's why **every test uses fake data**: made-up names, and phone numbers like 9000000001.
-- WhatsApp chat exports go only in the `exports` folder, which git ignores (step 22). This folder is inside OneDrive, so OneDrive may still copy it to the cloud. Delete each export and its report when you've finished with them.
+- WhatsApp chat exports go only in the `exports` folder, which git ignores (step 22). If the BotLeads folder is inside OneDrive, OneDrive may still copy them to the cloud. Delete each export and its report when you've finished with them.
 - Never ask Claude Code to open a real chat, a chat export, a tuning report or the near-miss list. Describe what you see using made-up text instead.
 
-**The BotLeads folder is inside OneDrive.** OneDrive can swap a file it has copied to the cloud for an online-only placeholder, and then the laptop can't read it while offline. Chrome loads the extension from `dist`, and the tune tool reads `exports`, so in File Explorer right-click each of the `dist` and `exports` folders and choose **Always keep on this device**. Or move the whole BotLeads folder out of OneDrive, for example to `C:\BotLeads`. Either way, the cloud-copy point above still applies to anything inside OneDrive.
+**If the BotLeads folder is inside OneDrive** (on the first laptop it is, under Documents): OneDrive can swap a file it has copied to the cloud for an online-only placeholder, and then the laptop can't read it while offline. Chrome loads the extension from `dist`, and the tune tool reads `exports`, so in File Explorer right-click each of the `dist` and `exports` folders and choose **Always keep on this device**. Or move the whole BotLeads folder out of OneDrive, for example to `C:\BotLeads`. Either way, the cloud-copy point above still applies to anything inside OneDrive.
 
 ## Part 1: The laptop tools
+
+### 0. Get the BotLeads code
+
+What it's for: it downloads BotLeads from its private GitHub repository onto this laptop. Skip it if the BotLeads folder is already on this laptop.
+
+1. If VS Code isn't on this laptop, install it from https://code.visualstudio.com.
+2. Install Git: go to https://git-scm.com/download/win, run the installer and accept the defaults.
+3. Open a new terminal (Command Prompt from the Start menu is fine; it doesn't matter which folder it's in) and run:
+   `git clone https://github.com/SundownRises/BotLeads.git C:\BotLeads`
+4. Git asks you to sign in to GitHub. Sign in with the account that owns the repository, in the browser window it opens.
+5. In VS Code, choose **File → Open Folder…** and open `C:\BotLeads`. From now on, run every command in a terminal opened there.
+
+You should see `Cloning into 'C:\BotLeads'...` and then `done`. `C:\BotLeads` is outside OneDrive, so the OneDrive note above doesn't apply. The folder holds the code and these guides but no secrets and no account links: you make those in the steps below.
 
 ### 1. Install Node.js
 
@@ -72,7 +90,7 @@ What it's for: it makes a new Google Sheet called BotLeads in your Drive, with a
 
    You should see `Created new document: https://drive.google.com/open?id=…` (that link is your Sheet) and `Created new script: …`. A new file, `.clasp.json`, appears in the BotLeads folder.
 2. Open `.clasp.json`. It should contain a `scriptId` and `"rootDir": "dist\\apps-script"` (or `"dist/apps-script"`; both mean the same folder).
-3. Keep this file: clasp needs it to find your script. You can commit it to git. The scriptId isn't a secret, and this repository stays on your laptop.
+3. Keep this file: clasp needs it to find your script. Git ignores it, so it stays on this laptop and never reaches GitHub. If you lose it, "Moving to a new laptop" (step 4 of that list) shows how to make it again.
 
 If it says `Project file already exists`, the Sheet was created earlier. Skip this step.
 
@@ -374,3 +392,41 @@ Remarks (if any): back pain, wants an assessment
 If row 3 lands in To check marked `AI unavailable`, Gemini isn't answering. Look at the **Gemini** and **Last error** lines in the Status tab, and at the post's **Gemini answer** cell in the Log tab, which holds Gemini's reply or the error. If any row doesn't match, tell Claude Code the row number and what you saw. The test messages are fake, so they're fine to share.
 
 When everything matches, delete the test rows from Leads and To check.
+
+## Moving to a new laptop
+
+What it's for: it sets BotLeads up on a new laptop and keeps everything you already have in your Google account: the Sheet and its data, the script, the web app URL, the Gemini key, the shared secret and the 15-minute timer. None of these live on the old laptop. If you want a brand-new Sheet instead, follow steps 0–23 from the start.
+
+**Before you start**
+- **Run BotLeads on one laptop at a time.** If the old laptop still works, open the BotLeads options page there and wait until **Waiting to send** shows `0`. Then, on the dedicated phone, go to **Linked devices** and log out the old laptop. On the old laptop, remove the BotLeads extension in `chrome://extensions`. Here **Remove** is right, because that laptop is being retired.
+- **Messages posted during the move aren't caught up.** The new extension starts reading from the moment it's installed, so it can't catch up on anything posted between the old laptop stopping and the new one starting. Check the groups by hand for leads posted in that gap.
+- While no laptop is running BotLeads, Status shows **Stopped** and you get a Stopped email. That's expected. A "working again" email follows once the new laptop checks in.
+
+**On the new laptop**
+1. Do steps 0, 1 and 2: get the code, install Node.js and install the packages.
+2. Step 3: check that the Apps Script API is still **On**.
+3. Step 4: log clasp in, with the Google account that owns the Sheet.
+4. Instead of step 5, connect to the script you already have:
+   1. Open the Sheet from Google Drive, then choose **Extensions → Apps Script**.
+   2. Click **Project Settings** (the gear icon on the left). Under **IDs**, copy the **Script ID**.
+   3. Run `npx clasp clone <Script ID> --rootDir dist/apps-script`, putting your Script ID in place of `<Script ID>`.
+
+   You should see clasp list the files it downloaded, and a new `.clasp.json` file appears in the BotLeads folder. Git ignores it.
+5. Skip steps 6 to 9. The script, its tabs, the Gemini key and the Settings tab are already in your Google account.
+6. Instead of steps 10 and 11, find the web app you already have:
+   1. Run `npx clasp list-deployments`.
+   2. Copy the ID that isn't marked `@HEAD`, and save it in `.deployment-id` the way step 11 describes.
+   3. Run `npm run deploy:script`. This builds BotLeads and makes sure the web app runs the code you just downloaded. The URL stays the same.
+7. Do steps 12 to 16 as written. The web app URL is `https://script.google.com/macros/s/<deployment ID>/exec`, and the shared secret is in Script Properties, as before.
+8. Do steps 17 to 21 to get the new laptop ready.
+9. Run the end-to-end check in step 23. You can reuse the test groups if you kept them.
+
+**If the old laptop was lost or stolen**, its extension still holds the shared secret, so make a new one:
+1. In the Apps Script editor, go to **Project Settings → Script Properties** and click **Edit script properties**. Delete `SHARED_SECRET`, leave everything else alone, and click **Save script properties**.
+2. Run **setup** again (step 7). It's safe to run again: it keeps the tabs, their data and the Settings, and it makes a new shared secret.
+3. Paste the new secret into the new laptop's options page (step 13).
+
+Then cut the old laptop off from your accounts:
+- On the dedicated phone, log the old laptop out under **Linked devices**.
+- In your Google Account, under **Security**, remove the old laptop's access: sign it out, and remove clasp from the third-party apps that can reach your account. The old clasp login can still change your Apps Script projects. Run `npx clasp login` again on the new laptop afterwards if clasp stops working there.
+- On GitHub, sign the old laptop out and revoke its access to the repository.

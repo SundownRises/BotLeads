@@ -12,7 +12,7 @@ This means WhatsApp Web has changed, and wa-js (the library that reads it) needs
 3. **Deploy.** Run `npm run deploy:script`. If step 2 changed code the Apps Script also uses, this uploads that change too. If nothing changed there, it says `Script is already up to date.`, and that's fine.
 4. **Reload the extension, then WhatsApp Web.** In Chrome, open `chrome://extensions` and click **Reload** (the circular arrow) on the BotLeads card. Then reload the WhatsApp Web tab (F5). An open tab only gets the new version after a reload. Never click **Remove**: that deletes the possible leads not sent yet and the checkpoints BotLeads catches up from.
 5. **Check.** Allow up to 30 minutes. The extension checks in every 15 minutes, and the Status tab is updated every 15 minutes, so it can take two rounds. Then the Status tab should show `Working`, and you get a "BotLeads is working again" email. The options page's **Last heartbeat** should end in `OK`.
-6. **Save the working version.** Ask Claude Code to commit the change (`package.json`, `package-lock.json`, and any fix it made).
+6. **Save the working version.** Ask Claude Code to commit the change (`package.json`, `package-lock.json`, and any fix it made) and push it to GitHub. Then a new laptop gets the version that works.
 
 If it still says `Broken – needs update` after 45 minutes, ask Claude Code to look into it. Sometimes wa-js hasn't caught up with WhatsApp's change yet. Then run step 1 again in a day or two.
 
@@ -31,11 +31,12 @@ To check a lead gets through, post Message A from step 23 of `docs/SETUP-GUIDE.m
 
 ## After any code change
 
-Whenever Claude Code changes any code, wherever it is, do all three steps. Much of the code, such as the rules that find leads and phone numbers, is used both by the extension and by the Apps Script. If only one of them gets the change, the Apps Script can miss a phone number and send it to Gemini without hiding it.
+Whenever Claude Code changes any code, wherever it is, do all four steps. Much of the code, such as the rules that find leads and phone numbers, is used both by the extension and by the Apps Script. If only one of them gets the change, the Apps Script can miss a phone number and send it to Gemini without hiding it.
 
 1. Run `npm test`. It should end with `Test Files … passed`, with nothing failed.
 2. Run `npm run deploy:script`. This builds everything, uploads the Apps Script code, and updates the same web app using the ID in `.deployment-id`. The URL stays the same, so you don't need to change anything in the extension's options page. You should see `Pushed 2 files` (or `Script is already up to date.` if the Apps Script part didn't change), then `Redeployed AKfy… @<number>`, then `Done.`
 3. In `chrome://extensions`, click **Reload** on the BotLeads card (never **Remove**). Then reload the WhatsApp Web tab (F5).
+4. Once it works, ask Claude Code to commit the change and push it to GitHub, so a new laptop gets the same code.
 
 - If it says there's no `.deployment-id`, see step 11 ("Save the deployment ID") in `docs/SETUP-GUIDE.md`.
 - If the change added a permission to `apps-script/appsscript.json`, run `setup` once more in the Apps Script editor and allow the new permission. It's safe to run again: it keeps the shared secret and the Settings.
